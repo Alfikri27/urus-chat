@@ -1,0 +1,16 @@
+{
+  "name": "urus-chat-worker",
+  "version": "1.0.0",
+  "description": "Backend Worker Omnichannel Chat & CRM Urus Chat (Port 3894)",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test worker.test.mjs"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}

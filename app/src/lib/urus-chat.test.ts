@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildContactsCsv,
+  computeBroadcastTargetCount,
+  computePipelineKpi,
+  computeReportsFromState,
+  createInitialMockState,
+  filterConversations,
+  formatRupiah,
+  generateLocalAiSuggestion,
+  maskSecretClient,
+  parseContactsCsv,
+} from './mock-data';
+
+test('1. Seed data Urus Chat menyediakan 8 modul data lengkap & realistis', () => {
+  const state = createInitialMockState();
+  assert.ok(state.conversations.length >= 7);
+  assert.ok(state.contacts.length >= 8);
+  assert.ok(state.pipelines.length >= 2);
+  assert.ok(state.leads.length >= 7);
+  assert.ok(state.campaigns.length >= 3);
+  assert.ok(state.chatbots.length >= 3);
+  assert.ok(state.quickReplies.length >= 6);
+  assert.ok(state.waTemplates.length >= 4);
+  assert.ok(state.interactiveMessages.length >= 4);
+});
+
+test('2. Filter Kotak Masuk bekerja untuk waitingRoom, resolved, saluran, label, dan pencarian', () => {
+  const state = createInitialMockState();
+  const waiting = filterConversations(state.conversations, state.contacts, { tab: 'waiting' });
+  assert.ok(waiting.length >= 2);
+  assert.ok(waiting.every((c) => c.waitingRoom === true));
+
+  const resolved = filterConversations(state.conversations, state.contacts, { tab: 'resolved' });
+  assert.ok(resolved.length >= 1);
+  assert.ok(resolved.every((c) => c.status === 'resolved'));
+
+  const igOnly = filterConversations(state.conversations, state.contacts, { channelId: 'ch-ig' });
+  assert.equal(igOnly.length, 1);
+  assert.equal(igOnly[0].channelType, 'instagram');
+
+  const searchAyu = filterConversations(state.conversations, state.contacts, { q: 'ayu kartika' });
+  assert.equal(searchAyu.length, 1);
+  assert.equal(searchAyu[0].id, 'conv-1');
+});
+
+test('3. Saran AI lokal menghasilkan draf kontekstual Bahasa Indonesia', () => {
+  const sHarga = generateLocalAiSuggestion('Clara', 'Berapa harga hampers 50 box?');
+  assert.ok(sHarga.includes('Clara'));
+  assert.ok(/hampers|harga|daftar/i.test(sHarga));
+
+  const sKomplain = generateLocalAiSuggestion('Siti', 'Kaleng kopi penyok saat diterima');
+  assert.ok(sKomplain.includes('Siti'));
+  assert.ok(/mohon maaf|penggantian/i.test(sKomplain));
+});
+
+test('4. Ekspor dan impor CSV kontak menjaga konsistensi kolom dan label', () => {
+  const state = createInitialMockState();
+  const csv = buildContactsCsv(state.contacts, state.labels);
+  assert.ok(csv.includes('Ayu Kartika'));
+  assert.ok(csv.includes('VIP'));
+
+  const imported = parseContactsCsv(
+    'Nama,Telepon,Email,Saluran,Label,Catatan\nBudi Santoso,+62811998877,budi@kopi.id,whatsapp,VIP;Reseller,Pelanggan uji',
+    state
+  );
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].name, 'Budi Santoso');
+  assert.equal(imported[0].channelType, 'whatsapp');
+  assert.ok(imported[0].labelIds.includes('lbl-vip'));
+  assert.ok(imported[0].labelIds.includes('lbl-reseller'));
+});
+
+test('5. KPI Pipeline menghitung total, open, won, lost, dan estimasi nilai Rupiah dengan tepat', () => {
+  const state = createInitialMockState();
+  const kpi = computePipelineKpi(state.leads, 'pipe-sales');
+  assert.equal(kpi.total, 5);
+  assert.equal(kpi.won, 1);
+  assert.equal(kpi.open, 4);
+  assert.equal(kpi.lost, 0);
+  assert.ok(kpi.estimatedValue > 50000000);
+  assert.ok(formatRupiah(kpi.estimatedValue).includes('Rp'));
+});
+
+test('6. Kalkulasi target kampanye broadcast mematuhi Include Label & Exclude Label', () => {
+  const state = createInitialMockState();
+  const vipOnly = computeBroadcastTargetCount(state.contacts, ['lbl-vip'], []);
+  const allExceptComplaint = computeBroadcastTargetCount(state.contacts, [], ['lbl-complaint']);
+  assert.equal(vipOnly, 2);
+  assert.equal(allExceptComplaint, state.contacts.length - 1);
+});
+
+test('7. Masking secret klien hanya menampilkan *** + 4 karakter terakhir', () => {
+  assert.equal(maskSecretClient('EAAGm0PX4ZCpsBA_SECRET_9988'), '***9988');
+  assert.equal(maskSecretClient('abc'), '***');
+  assert.equal(maskSecretClient(''), '');
+  assert.equal(maskSecretClient('***1234'), '***1234');
+});
+
+test('8. Laporan analitik menghitung KPI, saluran, agen, pipeline, dan insight WA', () => {
+  const state = createInitialMockState();
+  const report = computeReportsFromState(state);
+  assert.equal(report.kpi.totalConversations, state.conversations.length);
+  assert.ok(report.kpi.incomingMessages > 0);
+  assert.ok(report.kpi.outgoingMessages > 0);
+  assert.equal(report.channelPerformance.length, state.channels.length);
+  assert.equal(report.agentPerformance.length, state.agents.length);
+  assert.equal(report.pipelineBreakdown.length, state.pipelines.length);
+  assert.equal(report.waTemplateInsights.length, state.waTemplates.length);
+});

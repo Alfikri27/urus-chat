@@ -1,0 +1,14 @@
+secrets/
+*.env
+.env*
+worker/sessions/
+worker/data/
+node_modules/
+app/.next/
+.next/
+.vercel/
+agy-build-*.log
+agy-build-done.txt
+agy-build-prompt.txt
+run-agy-build.ps1
+worker-*.log
