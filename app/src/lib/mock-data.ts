@@ -8,8 +8,31 @@ import type {
   ReportsData,
 } from './types';
 
+// Timestamp acuan statis agar seed state 100% deterministik antara SSR (UTC) dan klien (WIB)
+const SEED_REFERENCE_ISO = '2026-12-25T04:27:00.000Z';
+const SEED_REFERENCE_MS = Date.parse(SEED_REFERENCE_ISO);
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ID_MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
 function isoHoursAgo(hoursAgo: number): string {
-  return new Date(Date.now() - hoursAgo * 3600 * 1000).toISOString();
+  return new Date(SEED_REFERENCE_MS - Math.round(hoursAgo * 3600 * 1000)).toISOString();
 }
 
 function defaultWeekSchedule(start = '08:00', end = '17:00', weekendEnabled = false) {
@@ -26,25 +49,20 @@ export function makeClientId(prefix = 'id'): string {
 }
 
 export function formatRupiah(amount: number): string {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(amount || 0);
+  const numeric = Math.round(Number(amount) || 0);
+  const negative = numeric < 0;
+  const formatted = Math.abs(numeric)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${negative ? '-' : ''}Rp ${formatted}`;
 }
 
 export function formatWibTime(iso: string): string {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '-';
-    return (
-      new Intl.DateTimeFormat('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      }).format(d) + ' WIB'
-    );
+    const wib = new Date(d.getTime() + WIB_OFFSET_MS);
+    return `${pad2(wib.getUTCHours())}:${pad2(wib.getUTCMinutes())} WIB`;
   } catch {
     return '-';
   }
@@ -54,14 +72,12 @@ export function formatWibDateShort(iso: string): string {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '-';
-    return new Intl.DateTimeFormat('id-ID', {
-      timeZone: 'Asia/Jakarta',
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(d);
+    const wib = new Date(d.getTime() + WIB_OFFSET_MS);
+    const day = pad2(wib.getUTCDate());
+    const month = ID_MONTHS_SHORT[wib.getUTCMonth()];
+    const hh = pad2(wib.getUTCHours());
+    const mm = pad2(wib.getUTCMinutes());
+    return `${day} ${month}, ${hh}:${mm} WIB`;
   } catch {
     return '-';
   }

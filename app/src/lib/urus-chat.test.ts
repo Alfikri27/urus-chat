@@ -8,6 +8,8 @@ import {
   createInitialMockState,
   filterConversations,
   formatRupiah,
+  formatWibDateShort,
+  formatWibTime,
   generateLocalAiSuggestion,
   maskSecretClient,
   parseContactsCsv,
@@ -108,4 +110,16 @@ test('8. Laporan analitik menghitung KPI, saluran, agen, pipeline, dan insight W
   assert.equal(report.agentPerformance.length, state.agents.length);
   assert.equal(report.pipelineBreakdown.length, state.pipelines.length);
   assert.equal(report.waTemplateInsights.length, state.waTemplates.length);
+});
+
+test('9. Seed state dan formatter WIB/Rupiah deterministik untuk mencegah React hydration mismatch (#418)', () => {
+  const s1 = createInitialMockState();
+  const s2 = createInitialMockState();
+  assert.deepEqual(s1, s2);
+  assert.equal(s1.conversations[0].lastMessageAt, '2026-12-25T04:15:00.000Z');
+  assert.equal(formatWibTime('2026-12-25T04:27:00.000Z'), '11:27 WIB');
+  assert.equal(formatWibDateShort('2026-12-25T04:27:00.000Z'), '25 Des, 11:27 WIB');
+  assert.equal(formatWibTime('invalid-date'), '-');
+  assert.equal(formatWibDateShort('invalid-date'), '-');
+  assert.equal(formatRupiah(6750000), 'Rp 6.750.000');
 });
