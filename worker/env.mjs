@@ -106,6 +106,22 @@ export function createEnvManager(options = {}) {
         webhookSecret: '',
         apiKey: '',
       },
+      linkchat: {
+        enabled: false,
+        slug: 'urus-chat-cs',
+        greeting: 'Halo! Silakan chat langsung bersama tim kami.',
+        apiKey: '',
+      },
+      telegram: {
+        enabled: false,
+        botUsername: '@uruschat_bot',
+        accessToken: '',
+      },
+      gmail: {
+        enabled: false,
+        email: 'support@uruschat.id',
+        appSecret: '',
+      },
     };
     try {
       if (!fs.existsSync(channelsSecretPath)) {

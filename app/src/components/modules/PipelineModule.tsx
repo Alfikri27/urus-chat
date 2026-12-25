@@ -2,17 +2,17 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
+  CheckCircle2,
+  Download,
+  Pencil,
   Plus,
+  Settings,
   Trash2,
-  TrendingUp,
-  Trophy,
+  X,
   XCircle,
-  Briefcase,
 } from 'lucide-react';
 import type { AppDataState, ConfirmRequest, LeadStatus } from '@/lib/types';
-import { channelBadgeMeta, computePipelineKpi, formatRupiah } from '@/lib/mock-data';
+import { computePipelineKpi, formatRupiah, getInitials } from '@/lib/mock-data';
 
 interface PipelineModuleProps {
   state: AppDataState;
@@ -22,17 +22,17 @@ interface PipelineModuleProps {
     pipelineId: string;
     stageId: string;
     contactId: string;
+    conversationId?: string | null;
     title: string;
     value: number;
-    assignedAgentId: string | null;
-    notes: string;
+    assignedAgentId?: string | null;
+    notes?: string;
   }) => Promise<void>;
-  onUpdateLead: (
-    leadId: string,
-    patch: { stageId?: string; status?: LeadStatus }
-  ) => Promise<void>;
+  onUpdateLead: (leadId: string, patch: { stageId?: string; status?: LeadStatus }) => Promise<void>;
   onDeleteLead: (leadId: string) => Promise<void>;
 }
+
+type PeriodKey = 'today' | '7d' | '30d' | 'all';
 
 export function PipelineModule({
   state,
@@ -42,69 +42,89 @@ export function PipelineModule({
   onUpdateLead,
   onDeleteLead,
 }: PipelineModuleProps) {
-  const [selectedPipelineId, setSelectedPipelineId] = useState(state.pipelines[0]?.id || '');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [selectedPipelineId, setSelectedPipelineId] = useState<string>(
+    state.pipelines[0]?.id || ''
+  );
+  const [period, setPeriod] = useState<PeriodKey>('all');
+  const [showAddLead, setShowAddLead] = useState(false);
+  const [showCreatePipe, setShowCreatePipe] = useState(false);
+  const [showEditStageInfo, setShowEditStageInfo] = useState(false);
 
-  const [showNewPipeline, setShowNewPipeline] = useState(false);
-  const [pipeName, setPipeName] = useState('');
-  const [pipeDesc, setPipeDesc] = useState('');
-  const [pipeStages, setPipeStages] = useState('Prospek Baru, Kualifikasi, Penawaran, Negosiasi, Closing');
-
-  const [showNewLead, setShowNewLead] = useState(false);
+  // Add Lead form
   const [leadTitle, setLeadTitle] = useState('');
+  const [leadValue, setLeadValue] = useState('1500000');
   const [leadContactId, setLeadContactId] = useState(state.contacts[0]?.id || '');
   const [leadStageId, setLeadStageId] = useState('');
-  const [leadValue, setLeadValue] = useState('2500000');
   const [leadAgentId, setLeadAgentId] = useState(state.agents[0]?.id || '');
   const [leadNotes, setLeadNotes] = useState('');
 
-  const activePipeline =
-    state.pipelines.find((p) => p.id === selectedPipelineId) || state.pipelines[0] || null;
-
-  const kpi = useMemo(
-    () => computePipelineKpi(state.leads, activePipeline?.id || '', dateFrom, dateTo),
-    [state.leads, activePipeline?.id, dateFrom, dateTo]
+  // Create Pipeline form
+  const [pipeName, setPipeName] = useState('');
+  const [pipeDesc, setPipeDesc] = useState('');
+  const [pipeStagesText, setPipeStagesText] = useState(
+    'Lead Masuk, Follow Up, Penawaran, Negosiasi, Closing'
   );
 
-  function handleSubmitPipeline(e: React.FormEvent) {
-    e.preventDefault();
-    if (!pipeName.trim()) return;
-    const stages = pipeStages
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    onConfirm({
-      title: 'Buat Pipeline Baru',
-      message: `Buat pipeline "${pipeName.trim()}" dengan ${stages.length || 4} stage?`,
-      confirmLabel: 'Buat Pipeline',
-      onConfirm: async () => {
-        await onCreatePipeline({
-          name: pipeName.trim(),
-          description: pipeDesc.trim(),
-          stages: stages.length ? stages : ['Prospek Baru', 'Kualifikasi', 'Penawaran', 'Closing'],
-        });
-        setPipeName('');
-        setPipeDesc('');
-        setShowNewPipeline(false);
-      },
+  const activePipeline =
+    state.pipelines.find((p) => p.id === selectedPipelineId) || state.pipelines[0];
+
+  const dateRange = useMemo(() => {
+    if (period === 'all') return { from: undefined, to: undefined };
+    // Reference deterministic anchor 2026-12-25
+    const end = new Date('2026-12-25T23:59:59.000Z');
+    const days = period === 'today' ? 1 : period === '7d' ? 7 : 30;
+    const start = new Date(end.getTime() - days * 86400000);
+    return {
+      from: start.toISOString().slice(0, 10),
+      to: end.toISOString().slice(0, 10),
+    };
+  }, [period]);
+
+  const kpi = useMemo(
+    () =>
+      computePipelineKpi(
+        state.leads,
+        activePipeline?.id || '',
+        dateRange.from,
+        dateRange.to
+      ),
+    [state.leads, activePipeline?.id, dateRange.from, dateRange.to]
+  );
+
+  function handleExportCsv() {
+    const headers = ['Judul Lead', 'Kontak', 'Stage', 'Nilai (Rp)', 'Status', 'Agen', 'Catatan'];
+    const rows = kpi.filteredLeads.map((l) => {
+      const ct = state.contacts.find((c) => c.id === l.contactId);
+      const stg = activePipeline?.stages.find((s) => s.id === l.stageId);
+      const ag = state.agents.find((a) => a.id === l.assignedAgentId);
+      return [l.title, ct?.name || '-', stg?.name || '-', String(l.value), l.status, ag?.name || '-', l.notes]
+        .map((v) => `"${String(v || '').replace(/"/g, '""')}"`)
+        .join(',');
     });
+    const csv = [headers.join(','), ...rows].join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `urus-chat-pipelead-${activePipeline?.id || 'default'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   function handleSubmitLead(e: React.FormEvent) {
     e.preventDefault();
-    if (!activePipeline || !leadTitle.trim()) return;
-    const targetStageId = leadStageId || activePipeline.stages[0]?.id || '';
+    if (!activePipeline || !leadTitle.trim() || !leadContactId) return;
+    const stageId = leadStageId || activePipeline.stages[0]?.id || '';
     const numericVal = Math.max(0, Number(leadValue) || 0);
     onConfirm({
-      title: 'Tambah Lead ke Pipeline',
-      message: `Tambahkan lead "${leadTitle.trim()}" senilai ${formatRupiah(numericVal)} ke ${activePipeline.name}?`,
+      title: 'Tambah Lead ke Pipelead',
+      message: `Tambahkan lead "${leadTitle.trim()}" senilai ${formatRupiah(numericVal)} ke "${activePipeline.name}"?`,
       confirmLabel: 'Tambah Lead',
       onConfirm: async () => {
         await onCreateLead({
           pipelineId: activePipeline.id,
-          stageId: targetStageId,
-          contactId: leadContactId || state.contacts[0]?.id || '',
+          stageId,
+          contactId: leadContactId,
           title: leadTitle.trim(),
           value: numericVal,
           assignedAgentId: leadAgentId || null,
@@ -112,383 +132,259 @@ export function PipelineModule({
         });
         setLeadTitle('');
         setLeadNotes('');
-        setShowNewLead(false);
+        setShowAddLead(false);
+      },
+    });
+  }
+
+  function handleSubmitPipeline(e: React.FormEvent) {
+    e.preventDefault();
+    const stages = pipeStagesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!pipeName.trim() || stages.length === 0) return;
+    onConfirm({
+      title: 'Buat Pipelead Baru',
+      message: `Buat Pipelead "${pipeName.trim()}" dengan ${stages.length} tahap (${stages.join(' → ')})?`,
+      confirmLabel: 'Buat Pipelead',
+      onConfirm: async () => {
+        await onCreatePipeline({
+          name: pipeName.trim(),
+          description: pipeDesc.trim(),
+          stages,
+        });
+        setPipeName('');
+        setPipeDesc('');
+        setShowCreatePipe(false);
       },
     });
   }
 
   return (
-    <div className="min-h-full w-full max-w-full overflow-x-hidden p-4 sm:p-6 space-y-5">
-      {/* Header */}
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="text-xl font-bold text-cocoa-900">Pipeline Penjualan CRM</h1>
-          <p className="text-xs sm:text-sm text-cocoa-600">
-            Pantau setiap prospek, geser stage Kanban, dan ukur nilai deal secara real-time.
-          </p>
-        </div>
+    <div className="flex min-h-full w-full max-w-full flex-col bg-white overflow-x-hidden">
+      {/* TOP TOOLBAR PERSIS PIPELEAD SOCIALCHAT (03-pipeline.png) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-4 sm:px-6 py-4">
+        <button
+          type="button"
+          onClick={() => {
+            setLeadStageId(activePipeline?.stages[0]?.id || '');
+            setShowAddLead(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-[#15803D] transition-colors"
+        >
+          <Plus className="h-4 w-4" />
+          Tambah Lead
+        </button>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-semibold text-[#374151] hover:bg-[#F9FAFB]"
+          >
+            <span>Export CSV</span>
+            <Download className="h-3.5 w-3.5 text-[#6B7280]" />
+          </button>
+
           <select
-            aria-label="Pilih Pipeline"
+            value={period}
+            onChange={(e) => setPeriod(e.target.value as PeriodKey)}
+            aria-label="Filter Periode Pipelead"
+            className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-[#374151] focus:border-[#16A34A] focus:outline-none"
+          >
+            <option value="today">Hari ini</option>
+            <option value="7d">7 Hari</option>
+            <option value="30d">30 Hari</option>
+            <option value="all">Semua</option>
+          </select>
+
+          <select
             value={activePipeline?.id || ''}
             onChange={(e) => setSelectedPipelineId(e.target.value)}
-            className="rounded-xl border border-cream-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-cocoa-900 focus:border-caramel-500 focus:outline-none"
+            aria-label="Pilih Pipelead"
+            className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-[#374151] focus:border-[#16A34A] focus:outline-none"
           >
-            {state.pipelines.map((p) => (
+            {state.pipelines.map((p, idx) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {idx === 0 ? `Pipelead default (${p.name})` : p.name}
               </option>
             ))}
           </select>
 
           <button
             type="button"
-            onClick={() => setShowNewPipeline((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-sand-300 bg-cream-100 px-3 py-2 text-xs sm:text-sm font-semibold text-cocoa-800 hover:bg-cream-200"
+            onClick={() => setShowEditStageInfo((v) => !v)}
+            title="Edit Stage Pipelead"
+            aria-label="Edit Stage Pipelead"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F9FAFB]"
           >
-            <Plus className="h-4 w-4" />
-            Pipeline Baru
+            <Pencil className="h-4 w-4" />
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setLeadStageId(activePipeline?.stages[0]?.id || '');
-              setShowNewLead((v) => !v);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-cocoa-800 px-3.5 py-2 text-xs sm:text-sm font-semibold text-cream-50 hover:bg-cocoa-900"
+            onClick={() => setShowCreatePipe(true)}
+            title="Pengaturan & Buat Pipelead Baru"
+            aria-label="Pengaturan Pipelead"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F9FAFB]"
           >
-            <Plus className="h-4 w-4" />
-            Tambah Lead
+            <Settings className="h-4 w-4" />
           </button>
         </div>
       </div>
 
-      {/* Filter Rentang Tanggal & Ringkasan KPI */}
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-cream-200 bg-white p-3">
-        <span className="text-xs font-semibold text-cocoa-700">Rentang Tanggal:</span>
-        <input
-          type="date"
-          aria-label="Tanggal mulai"
-          value={dateFrom}
-          onChange={(e) => setDateFrom(e.target.value)}
-          className="rounded-lg border border-cream-200 bg-cream-50 px-2.5 py-1.5 text-xs text-cocoa-900"
-        />
-        <span className="text-xs text-cocoa-600">s/d</span>
-        <input
-          type="date"
-          aria-label="Tanggal selesai"
-          value={dateTo}
-          onChange={(e) => setDateTo(e.target.value)}
-          className="rounded-lg border border-cream-200 bg-cream-50 px-2.5 py-1.5 text-xs text-cocoa-900"
-        />
-        {(dateFrom || dateTo) && (
+      {/* COMPACT KPI SUMMARY BAR */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 border-b border-[#E5E7EB] bg-[#F9FAFB] px-4 sm:px-6 py-3">
+        <div className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2">
+          <div className="text-[10px] font-medium text-[#6B7280]">Total Lead</div>
+          <div className="text-base font-bold text-[#111827]">{kpi.total}</div>
+        </div>
+        <div className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2">
+          <div className="text-[10px] font-medium text-[#6B7280]">Open</div>
+          <div className="text-base font-bold text-blue-600">{kpi.open}</div>
+        </div>
+        <div className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2">
+          <div className="text-[10px] font-medium text-[#6B7280]">Won</div>
+          <div className="text-base font-bold text-[#16A34A]">{kpi.won}</div>
+        </div>
+        <div className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2">
+          <div className="text-[10px] font-medium text-[#6B7280]">Lost</div>
+          <div className="text-base font-bold text-red-600">{kpi.lost}</div>
+        </div>
+        <div className="col-span-2 sm:col-span-1 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2">
+          <div className="text-[10px] font-medium text-[#6B7280]">Estimasi Nilai</div>
+          <div className="truncate text-sm font-bold text-[#111827]">{formatRupiah(kpi.estimatedValue)}</div>
+        </div>
+      </div>
+
+      {/* OPTIONAL STAGE SUMMARY PANEL */}
+      {showEditStageInfo && activePipeline && (
+        <div className="border-b border-[#E5E7EB] bg-[#F0FDF4] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-[#15803D]">Tahapan {activePipeline.name}:</span>
+            {activePipeline.stages.map((s) => (
+              <span
+                key={s.id}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#BBF7D0] bg-white px-2.5 py-0.5 font-medium text-[#111827]"
+              >
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
+                {s.name}
+              </span>
+            ))}
+          </div>
           <button
             type="button"
-            onClick={() => {
-              setDateFrom('');
-              setDateTo('');
-            }}
-            className="text-xs font-medium text-caramel-600 hover:underline"
+            onClick={() => setShowCreatePipe(true)}
+            className="text-xs font-semibold text-[#16A34A] hover:underline"
           >
-            Reset
+            + Buat Pipelead Kustom
           </button>
-        )}
-      </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-        <div className="rounded-2xl border border-cream-200 bg-white p-3.5">
-          <div className="flex items-center justify-between text-xs text-cocoa-600">
-            <span>Total Lead</span>
-            <Briefcase className="h-4 w-4 text-caramel-500" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold text-cocoa-900">{kpi.total}</div>
         </div>
-        <div className="rounded-2xl border border-cream-200 bg-white p-3.5">
-          <div className="flex items-center justify-between text-xs text-cocoa-600">
-            <span>Open</span>
-            <TrendingUp className="h-4 w-4 text-amber-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold text-amber-700">{kpi.open}</div>
-        </div>
-        <div className="rounded-2xl border border-cream-200 bg-white p-3.5">
-          <div className="flex items-center justify-between text-xs text-cocoa-600">
-            <span>Won (Menang)</span>
-            <Trophy className="h-4 w-4 text-emerald-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold text-emerald-700">{kpi.won}</div>
-        </div>
-        <div className="rounded-2xl border border-cream-200 bg-white p-3.5">
-          <div className="flex items-center justify-between text-xs text-cocoa-600">
-            <span>Lost (Kalah)</span>
-            <XCircle className="h-4 w-4 text-red-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold text-red-700">{kpi.lost}</div>
-        </div>
-        <div className="col-span-2 sm:col-span-1 rounded-2xl border border-sand-300 bg-cocoa-800 p-3.5 text-cream-50">
-          <div className="text-xs text-cream-200">Estimasi Nilai Deal</div>
-          <div className="mt-1.5 text-lg sm:text-xl font-bold truncate">
-            {formatRupiah(kpi.estimatedValue)}
-          </div>
-        </div>
-      </div>
-
-      {/* Form Buat Pipeline Baru */}
-      {showNewPipeline && (
-        <form
-          onSubmit={handleSubmitPipeline}
-          className="rounded-2xl border border-sand-300 bg-white p-4 space-y-3 shadow-sm"
-        >
-          <div className="font-bold text-sm text-cocoa-900">Buat Pipeline Baru</div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <input
-              required
-              value={pipeName}
-              onChange={(e) => setPipeName(e.target.value)}
-              placeholder="Nama Pipeline (misal: Penjualan Korporat 2027)"
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            />
-            <input
-              value={pipeDesc}
-              onChange={(e) => setPipeDesc(e.target.value)}
-              placeholder="Deskripsi singkat"
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-cocoa-700 mb-1">
-              Daftar Stage (pisahkan dengan koma)
-            </label>
-            <input
-              value={pipeStages}
-              onChange={(e) => setPipeStages(e.target.value)}
-              className="w-full rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowNewPipeline(false)}
-              className="rounded-xl border border-cream-200 px-3.5 py-2 text-xs font-medium text-cocoa-700"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              className="rounded-xl bg-cocoa-800 px-4 py-2 text-xs font-semibold text-white hover:bg-cocoa-900"
-            >
-              Simpan Pipeline
-            </button>
-          </div>
-        </form>
       )}
 
-      {/* Form Tambah Lead */}
-      {showNewLead && activePipeline && (
-        <form
-          onSubmit={handleSubmitLead}
-          className="rounded-2xl border border-sand-300 bg-white p-4 space-y-3 shadow-sm"
-        >
-          <div className="font-bold text-sm text-cocoa-900">
-            Tambah Lead Baru ke {activePipeline.name}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            <input
-              required
-              value={leadTitle}
-              onChange={(e) => setLeadTitle(e.target.value)}
-              placeholder="Judul Deal / Prospek"
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            />
-            <select
-              value={leadContactId}
-              onChange={(e) => setLeadContactId(e.target.value)}
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            >
-              {state.contacts.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.phone})
-                </option>
-              ))}
-            </select>
-            <select
-              value={leadStageId || activePipeline.stages[0]?.id || ''}
-              onChange={(e) => setLeadStageId(e.target.value)}
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            >
-              {activePipeline.stages.map((st) => (
-                <option key={st.id} value={st.id}>
-                  Stage: {st.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              min={0}
-              value={leadValue}
-              onChange={(e) => setLeadValue(e.target.value)}
-              placeholder="Nilai Deal (Rp)"
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            />
-            <select
-              value={leadAgentId}
-              onChange={(e) => setLeadAgentId(e.target.value)}
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            >
-              {state.agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  Agen: {a.name}
-                </option>
-              ))}
-            </select>
-            <input
-              value={leadNotes}
-              onChange={(e) => setLeadNotes(e.target.value)}
-              placeholder="Catatan singkat deal"
-              className="rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs sm:text-sm"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowNewLead(false)}
-              className="rounded-xl border border-cream-200 px-3.5 py-2 text-xs font-medium text-cocoa-700"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              className="rounded-xl bg-cocoa-800 px-4 py-2 text-xs font-semibold text-white hover:bg-cocoa-900"
-            >
-              Simpan Lead
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Papan Kanban terkungkung dalam container overflow-x-auto */}
-      {activePipeline && (
-        <div className="w-full max-w-full overflow-x-auto pb-3">
-          <div className="inline-flex min-w-full gap-3.5 align-top">
-            {activePipeline.stages.map((stage, stageIndex) => {
+      {/* KANBAN BOARD (RESPONSIVE OVERFLOW-X-AUTO) */}
+      <div className="flex-1 overflow-x-auto bg-[#F3F4F6] p-4 sm:p-6">
+        {activePipeline ? (
+          <div className="flex min-w-max gap-4 pb-2">
+            {activePipeline.stages.map((stage) => {
               const stageLeads = kpi.filteredLeads.filter((l) => l.stageId === stage.id);
-              const stageSum = stageLeads.reduce((acc, l) => acc + l.value, 0);
-
+              const stageTotal = stageLeads.reduce((acc, l) => acc + l.value, 0);
               return (
                 <div
                   key={stage.id}
-                  className="w-[275px] sm:w-[295px] shrink-0 rounded-2xl border border-cream-200 bg-cream-100/70 flex flex-col"
+                  className="flex w-[280px] sm:w-[300px] shrink-0 flex-col rounded-xl border border-[#E5E7EB] bg-[#F9FAFB]"
                 >
-                  <div
-                    className="rounded-t-2xl px-3.5 py-3 text-cream-50"
-                    style={{ backgroundColor: stage.color }}
-                  >
+                  {/* Stage Header */}
+                  <div className="border-b border-[#E5E7EB] bg-white rounded-t-xl px-3.5 py-3">
                     <div className="flex items-center justify-between gap-2">
-                      <h2 className="text-xs sm:text-sm font-bold truncate">{stage.name}</h2>
-                      <span className="rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-bold">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: stage.color }}
+                        />
+                        <h3 className="truncate text-xs font-bold text-[#111827]">{stage.name}</h3>
+                      </div>
+                      <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[10px] font-bold text-[#4B5563]">
                         {stageLeads.length}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-cream-100/90">
-                      {formatRupiah(stageSum)}
+                    <div className="mt-1 text-[11px] font-semibold text-[#16A34A]">
+                      {formatRupiah(stageTotal)}
                     </div>
                   </div>
 
-                  <div className="p-2.5 space-y-2.5 flex-1">
+                  {/* Lead Cards */}
+                  <div className="flex-1 space-y-2.5 p-2.5 max-h-[62vh] overflow-y-auto">
                     {stageLeads.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-sand-300 bg-cream-50/70 p-4 text-center text-[11px] text-cocoa-600">
-                        Belum ada lead di stage ini
+                      <div className="rounded-lg border border-dashed border-[#D1D5DB] bg-white/60 py-8 text-center text-[11px] text-[#9CA3AF]">
+                        Belum ada lead di tahap ini
                       </div>
                     ) : (
                       stageLeads.map((lead) => {
                         const contact = state.contacts.find((c) => c.id === lead.contactId);
                         const agent = state.agents.find((a) => a.id === lead.assignedAgentId);
-                        const ch = contact ? channelBadgeMeta(contact.channelType) : null;
-                        const prevStage = activePipeline.stages[stageIndex - 1];
-                        const nextStage = activePipeline.stages[stageIndex + 1];
-
                         return (
                           <div
                             key={lead.id}
-                            className="rounded-xl border border-cream-200 bg-white p-3 shadow-xs space-y-2"
+                            className="rounded-xl border border-[#E5E7EB] bg-white p-3 shadow-2xs space-y-2.5 hover:border-[#16A34A]/50 transition-colors"
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div className="text-xs font-bold text-cocoa-900 leading-snug">
-                                {lead.title}
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#111827] leading-snug">
+                                  {lead.title}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#6B7280] truncate">
+                                  {contact?.name || 'Kontak'} · {contact?.phone || '-'}
+                                </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onConfirm({
-                                    title: 'Hapus Lead Pipeline',
-                                    message: `Hapus lead "${lead.title}" dari ${activePipeline.name}?`,
-                                    confirmLabel: 'Hapus Lead',
-                                    variant: 'danger',
-                                    onConfirm: () => onDeleteLead(lead.id),
-                                  })
-                                }
-                                className="rounded p-1 text-cocoa-600 hover:bg-red-50 hover:text-red-700"
-                                aria-label="Hapus lead"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-1 text-[11px]">
-                              <span className="truncate font-medium text-cocoa-700">
-                                {contact?.name || 'Kontak'}
-                              </span>
-                              {ch && (
-                                <span
-                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${ch.bg} ${ch.text}`}
-                                >
-                                  {ch.short}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between">
-                              <span className="text-sm font-bold text-cocoa-800">
-                                {formatRupiah(lead.value)}
-                              </span>
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                                   lead.status === 'won'
-                                    ? 'bg-emerald-100 text-emerald-800'
+                                    ? 'bg-[#DCFCE7] text-[#15803D]'
                                     : lead.status === 'lost'
-                                    ? 'bg-red-100 text-red-800'
-                                    : 'bg-amber-100 text-amber-800'
+                                    ? 'bg-red-100 text-red-700'
+                                    : 'bg-blue-50 text-blue-700'
                                 }`}
                               >
                                 {lead.status}
                               </span>
                             </div>
 
-                            <div className="text-[11px] text-cocoa-600">
-                              Agen: <strong className="text-cocoa-800">{agent?.name || '-'}</strong>
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold text-[#16A34A]">{formatRupiah(lead.value)}</span>
+                              {agent && (
+                                <span className="inline-flex items-center gap-1 text-[10px] text-[#6B7280]">
+                                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#DCFCE7] text-[9px] font-bold text-[#15803D]">
+                                    {getInitials(agent.name)}
+                                  </span>
+                                  <span className="max-w-[85px] truncate">{agent.name}</span>
+                                </span>
+                              )}
                             </div>
 
-                            {/* Pindah Stage */}
-                            <div className="flex items-center gap-1 pt-1 border-t border-cream-100">
-                              <button
-                                type="button"
-                                disabled={!prevStage}
-                                onClick={() =>
-                                  prevStage && void onUpdateLead(lead.id, { stageId: prevStage.id })
-                                }
-                                className="rounded-lg border border-cream-200 p-1 text-cocoa-700 hover:bg-cream-100 disabled:opacity-30"
-                                title="Geser ke stage sebelumnya"
-                              >
-                                <ChevronLeft className="h-3.5 w-3.5" />
-                              </button>
+                            {lead.notes && (
+                              <p className="line-clamp-2 text-[11px] text-[#6B7280] bg-[#F9FAFB] rounded-md px-2 py-1">
+                                {lead.notes}
+                              </p>
+                            )}
+
+                            {/* Stage Move + Actions */}
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-[#F3F4F6]">
                               <select
-                                aria-label="Pilih stage lead"
                                 value={lead.stageId}
-                                onChange={(e) =>
-                                  void onUpdateLead(lead.id, { stageId: e.target.value })
-                                }
-                                className="min-w-0 flex-1 rounded-lg border border-cream-200 bg-cream-50 px-1.5 py-1 text-[11px] text-cocoa-800"
+                                onChange={(e) => {
+                                  const nextStageId = e.target.value;
+                                  const nextStage = activePipeline.stages.find((s) => s.id === nextStageId);
+                                  onConfirm({
+                                    title: 'Pindahkan Tahap Lead',
+                                    message: `Pindahkan "${lead.title}" ke tahap "${nextStage?.name || ''}"?`,
+                                    confirmLabel: 'Pindahkan',
+                                    onConfirm: () => onUpdateLead(lead.id, { stageId: nextStageId }),
+                                  });
+                                }}
+                                aria-label={`Pindah stage ${lead.title}`}
+                                className="min-w-0 flex-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2 py-1 text-[11px] text-[#374151]"
                               >
                                 {activePipeline.stages.map((st) => (
                                   <option key={st.id} value={st.id}>
@@ -496,39 +392,54 @@ export function PipelineModule({
                                   </option>
                                 ))}
                               </select>
+
                               <button
                                 type="button"
-                                disabled={!nextStage}
+                                title="Tandai Won"
                                 onClick={() =>
-                                  nextStage && void onUpdateLead(lead.id, { stageId: nextStage.id })
+                                  onConfirm({
+                                    title: 'Tandai Lead Won',
+                                    message: `Tandai lead "${lead.title}" sebagai WON (Berhasil Closing)?`,
+                                    confirmLabel: 'Tandai Won',
+                                    onConfirm: () => onUpdateLead(lead.id, { status: 'won' }),
+                                  })
                                 }
-                                className="rounded-lg border border-cream-200 p-1 text-cocoa-700 hover:bg-cream-100 disabled:opacity-30"
-                                title="Geser ke stage berikutnya"
+                                className="rounded-md bg-[#DCFCE7] p-1.5 text-[#15803D] hover:bg-[#BBF7D0]"
                               >
-                                <ChevronRight className="h-3.5 w-3.5" />
+                                <CheckCircle2 className="h-3.5 w-3.5" />
                               </button>
-                            </div>
-
-                            {/* Set Status Open/Won/Lost */}
-                            <div className="grid grid-cols-3 gap-1">
-                              {(['open', 'won', 'lost'] as LeadStatus[]).map((st) => (
-                                <button
-                                  key={st}
-                                  type="button"
-                                  onClick={() => void onUpdateLead(lead.id, { status: st })}
-                                  className={`rounded-lg py-1 text-[10px] font-semibold transition-colors ${
-                                    lead.status === st
-                                      ? st === 'won'
-                                        ? 'bg-emerald-700 text-white'
-                                        : st === 'lost'
-                                        ? 'bg-red-700 text-white'
-                                        : 'bg-cocoa-800 text-white'
-                                      : 'bg-cream-100 text-cocoa-700 hover:bg-cream-200'
-                                  }`}
-                                >
-                                  {st === 'won' ? 'Won' : st === 'lost' ? 'Lost' : 'Open'}
-                                </button>
-                              ))}
+                              <button
+                                type="button"
+                                title="Tandai Lost"
+                                onClick={() =>
+                                  onConfirm({
+                                    title: 'Tandai Lead Lost',
+                                    message: `Tandai lead "${lead.title}" sebagai LOST?`,
+                                    confirmLabel: 'Tandai Lost',
+                                    variant: 'danger',
+                                    onConfirm: () => onUpdateLead(lead.id, { status: 'lost' }),
+                                  })
+                                }
+                                className="rounded-md bg-amber-50 p-1.5 text-amber-700 hover:bg-amber-100"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Hapus Lead"
+                                onClick={() =>
+                                  onConfirm({
+                                    title: 'Hapus Lead',
+                                    message: `Hapus lead "${lead.title}" secara permanen dari Pipelead?`,
+                                    confirmLabel: 'Hapus',
+                                    variant: 'danger',
+                                    onConfirm: () => onDeleteLead(lead.id),
+                                  })
+                                }
+                                className="rounded-md bg-red-50 p-1.5 text-red-600 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             </div>
                           </div>
                         );
@@ -539,6 +450,189 @@ export function PipelineModule({
               );
             })}
           </div>
+        ) : (
+          <div className="py-16 text-center text-sm text-[#6B7280]">
+            Belum ada Pipelead tersedia. Klik ikon pengaturan untuk membuat Pipelead baru.
+          </div>
+        )}
+      </div>
+
+      {/* MODAL TAMBAH LEAD */}
+      {showAddLead && activePipeline && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={handleSubmitLead}
+            className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3">
+              <h3 className="text-sm font-bold text-[#111827]">Tambah Lead Baru</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddLead(false)}
+                className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#374151]">Judul Lead</label>
+              <input
+                required
+                value={leadTitle}
+                onChange={(e) => setLeadTitle(e.target.value)}
+                placeholder="Contoh: Order 30 Box Hampers Korporat"
+                className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#374151]">Kontak</label>
+                <select
+                  value={leadContactId}
+                  onChange={(e) => setLeadContactId(e.target.value)}
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 py-2 text-xs"
+                >
+                  {state.contacts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#374151]">Nilai Estimasi (Rp)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={leadValue}
+                  onChange={(e) => setLeadValue(e.target.value)}
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#374151]">Tahap (Stage)</label>
+                <select
+                  value={leadStageId || activePipeline.stages[0]?.id || ''}
+                  onChange={(e) => setLeadStageId(e.target.value)}
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 py-2 text-xs"
+                >
+                  {activePipeline.stages.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#374151]">Agen Penanggung Jawab</label>
+                <select
+                  value={leadAgentId}
+                  onChange={(e) => setLeadAgentId(e.target.value)}
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 py-2 text-xs"
+                >
+                  {state.agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#374151]">Catatan</label>
+              <textarea
+                rows={2}
+                value={leadNotes}
+                onChange={(e) => setLeadNotes(e.target.value)}
+                placeholder="Detail kebutuhan pelanggan..."
+                className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddLead(false)}
+                className="rounded-lg border border-[#E5E7EB] px-4 py-2 text-xs font-medium text-[#374151]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15803D]"
+              >
+                Simpan Lead
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL BUAT PIPELEAD BARU */}
+      {showCreatePipe && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={handleSubmitPipeline}
+            className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3">
+              <h3 className="text-sm font-bold text-[#111827]">Buat Pipelead Baru</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreatePipe(false)}
+                className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#374151]">Nama Pipelead</label>
+              <input
+                required
+                value={pipeName}
+                onChange={(e) => setPipeName(e.target.value)}
+                placeholder="Contoh: Penjualan B2B Reseller"
+                className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#374151]">Deskripsi</label>
+              <input
+                value={pipeDesc}
+                onChange={(e) => setPipeDesc(e.target.value)}
+                placeholder="Deskripsi singkat funnel"
+                className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#374151]">
+                Daftar Stage (pisahkan dengan koma)
+              </label>
+              <textarea
+                required
+                rows={2}
+                value={pipeStagesText}
+                onChange={(e) => setPipeStagesText(e.target.value)}
+                className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreatePipe(false)}
+                className="rounded-lg border border-[#E5E7EB] px-4 py-2 text-xs font-medium text-[#374151]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15803D]"
+              >
+                Buat Pipelead
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -2,18 +2,27 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  BarChart3,
+  AlertTriangle,
+  Bell,
   Bot,
-  Inbox,
-  KanbanSquare,
-  LayoutTemplate,
+  Clock,
+  Filter,
+  Headphones,
+  HelpCircle,
+  LayoutGrid,
   Megaphone,
   Menu,
-  Radio,
-  Users,
+  MessageCircleMore,
+  MessageSquareText,
+  Puzzle,
+  Settings,
+  SquarePen,
+  TrendingUp,
+  UserCircle,
   X,
 } from 'lucide-react';
 import type {
+  Agent,
   AiSettings,
   AppDataState,
   AutoResponseConfig,
@@ -26,11 +35,13 @@ import type {
   LeadStatus,
   MenuKey,
   WaTemplate,
+  WorkspaceProfile,
 } from '@/lib/types';
 import {
   computeBroadcastTargetCount,
   createInitialMockState,
   generateLocalAiSuggestion,
+  getInitials,
   makeClientId,
   maskSecretClient,
   parseContactsCsv,
@@ -51,27 +62,44 @@ import { AutomationsModule } from './modules/AutomationsModule';
 import { TemplatesModule } from './modules/TemplatesModule';
 import { ChannelsModule } from './modules/ChannelsModule';
 import { ReportsModule } from './modules/ReportsModule';
+import { SettingsModule, type SettingsSubTab } from './modules/SettingsModule';
 
-const NAV_ITEMS: Array<{ key: MenuKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { key: 'inbox', label: 'Kotak Masuk', icon: Inbox },
-  { key: 'pipeline', label: 'Pipeline', icon: KanbanSquare },
-  { key: 'contacts', label: 'Kontak', icon: Users },
+const NAV_ITEMS: Array<{
+  key: MenuKey;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  dotBlue?: boolean;
+}> = [
+  { key: 'inbox', label: 'Pesan', icon: MessageCircleMore },
+  { key: 'pipeline', label: 'Pipelead', icon: Filter },
+  { key: 'chatbot', label: 'Chatbot Automation', icon: Bot },
+  { key: 'contacts', label: 'Kontak', icon: UserCircle },
   { key: 'campaigns', label: 'Kampanye', icon: Megaphone },
-  { key: 'automations', label: 'Otomasi', icon: Bot },
-  { key: 'templates', label: 'Template', icon: LayoutTemplate },
-  { key: 'channels', label: 'Saluran', icon: Radio },
-  { key: 'reports', label: 'Laporan', icon: BarChart3 },
+  { key: 'whatsapp_api', label: 'WhatsApp API', icon: MessageSquareText },
+  { key: 'reports', label: 'Laporan', icon: TrendingUp },
+  { key: 'integrations', label: 'Integrasi Akun', icon: Puzzle, dotBlue: true },
+  { key: 'settings', label: 'Pengaturan', icon: Settings },
 ];
 
 export function UrusChatApp() {
   const [state, setState] = useState<AppDataState>(() => createInitialMockState());
   const [activeMenu, setActiveMenu] = useState<MenuKey>('inbox');
-  const [selectedConvId, setSelectedConvId] = useState<string>('conv-1');
+  const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('akun');
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showAlertBanner, setShowAlertBanner] = useState(true);
+  const [showNotifMenu, setShowNotifMenu] = useState(false);
+  const [showAppGridMenu, setShowAppGridMenu] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [workerUrl, setWorkerUrl] = useState<string>(DEFAULT_WORKER_URL);
   const [workerOnline, setWorkerOnline] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceProfile>({
+    name: 'TERNAK SOSMED',
+    phone: '082291675691',
+    email: 'admin@uruschat.id',
+    brandSubtitle: 'Urus Chat',
+  });
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -86,13 +114,19 @@ export function UrusChatApp() {
   const syncWithWorker = useCallback(async (urlToUse: string) => {
     const remote = await tryBootstrapFromWorker(urlToUse);
     if (remote) {
-      setState(remote);
+      // Ensure new Contact fields always default to string
+      const normalized: AppDataState = {
+        ...remote,
+        contacts: remote.contacts.map((c) => ({
+          ...c,
+          alamat: c.alamat ?? '',
+          tanggalLahir: c.tanggalLahir ?? '',
+          perusahaan: c.perusahaan ?? '',
+          jabatan: c.jabatan ?? '',
+        })),
+      };
+      setState(normalized);
       setWorkerOnline(true);
-      if (remote.conversations[0]?.id) {
-        setSelectedConvId((prev) =>
-          remote.conversations.some((c) => c.id === prev) ? prev : remote.conversations[0].id
-        );
-      }
       return true;
     }
     setWorkerOnline(false);
@@ -106,10 +140,18 @@ export function UrusChatApp() {
   }, [syncWithWorker]);
 
   const totalUnread = state.conversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
+  const hasDisconnectedWa = state.waSessions.some((s) => s.status !== 'connected');
+
+  function navigateToSettings(tab: SettingsSubTab) {
+    setSettingsTab(tab);
+    setActiveMenu('settings');
+    setDrawerOpen(false);
+  }
 
   // === HANDLERS ===
-  async function handleSelectConversation(convId: string) {
+  async function handleSelectConversation(convId: string | null) {
     setSelectedConvId(convId);
+    if (!convId) return;
     setState((prev) => ({
       ...prev,
       conversations: prev.conversations.map((c) =>
@@ -123,7 +165,7 @@ export function UrusChatApp() {
           body: JSON.stringify({ markRead: true }),
         });
       } catch {
-        // fallback already applied locally
+        // already applied locally
       }
     }
   }
@@ -133,7 +175,7 @@ export function UrusChatApp() {
     payload: {
       text: string;
       isInternal: boolean;
-      type?: 'text' | 'interactive' | 'template';
+      type?: 'text' | 'interactive' | 'template' | 'media';
       interactive?: InteractiveTemplate;
       templateName?: string;
     }
@@ -337,7 +379,7 @@ export function UrusChatApp() {
     description: string;
     stages: string[];
   }) {
-    const palette = ['#8D5A34', '#A66E43', '#C69763', '#6D4C41', '#3E2723'];
+    const palette = ['#16A34A', '#2563EB', '#D97706', '#7C3AED', '#0F766E'];
     let created = {
       id: makeClientId('pipe'),
       name: payload.name,
@@ -360,7 +402,7 @@ export function UrusChatApp() {
       }
     }
     setState((prev) => ({ ...prev, pipelines: [...prev.pipelines, created] }));
-    showToast(`Pipeline "${created.name}" berhasil dibuat.`);
+    showToast(`Pipelead "${created.name}" berhasil dibuat.`);
   }
 
   async function handleCreateLead(payload: {
@@ -400,7 +442,7 @@ export function UrusChatApp() {
       }
     }
     setState((prev) => ({ ...prev, leads: [created, ...prev.leads] }));
-    showToast(`Lead "${created.title}" ditambahkan ke pipeline.`);
+    showToast(`Lead "${created.title}" ditambahkan ke Pipelead.`);
   }
 
   async function handleUpdateLead(
@@ -434,7 +476,7 @@ export function UrusChatApp() {
         // ignore
       }
     }
-    showToast('Lead dihapus dari pipeline.');
+    showToast('Lead dihapus dari Pipelead.');
   }
 
   async function handleCreateContact(payload: {
@@ -444,12 +486,20 @@ export function UrusChatApp() {
     channelId: string;
     labelIds: string[];
     notes: string;
+    alamat?: string;
+    tanggalLahir?: string;
+    perusahaan?: string;
+    jabatan?: string;
   }) {
     const ch = state.channels.find((c) => c.id === payload.channelId) || state.channels[0];
     const now = new Date().toISOString();
     let created = {
       id: makeClientId('cnt'),
       ...payload,
+      alamat: payload.alamat || '',
+      tanggalLahir: payload.tanggalLahir || '',
+      perusahaan: payload.perusahaan || '',
+      jabatan: payload.jabatan || '',
       channelType: ch.type,
       lastActiveAt: now,
       createdAt: now,
@@ -460,7 +510,13 @@ export function UrusChatApp() {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        created = res.contact;
+        created = {
+          ...res.contact,
+          alamat: res.contact.alamat ?? '',
+          tanggalLahir: res.contact.tanggalLahir ?? '',
+          perusahaan: res.contact.perusahaan ?? '',
+          jabatan: res.contact.jabatan ?? '',
+        };
       } catch {
         // fallback local
       }
@@ -478,6 +534,10 @@ export function UrusChatApp() {
       channelId?: string;
       labelIds?: string[];
       notes?: string;
+      alamat?: string;
+      tanggalLahir?: string;
+      perusahaan?: string;
+      jabatan?: string;
     }
   ) {
     setState((prev) => {
@@ -533,7 +593,14 @@ export function UrusChatApp() {
           '/api/contacts/import-csv',
           { method: 'POST', body: JSON.stringify({ csv: csvText }) }
         );
-        setState((prev) => ({ ...prev, contacts: [...res.contacts, ...prev.contacts] }));
+        const norm = res.contacts.map((c) => ({
+          ...c,
+          alamat: c.alamat ?? '',
+          tanggalLahir: c.tanggalLahir ?? '',
+          perusahaan: c.perusahaan ?? '',
+          jabatan: c.jabatan ?? '',
+        }));
+        setState((prev) => ({ ...prev, contacts: [...norm, ...prev.contacts] }));
         return res.imported;
       } catch {
         // fallback local
@@ -659,7 +726,7 @@ export function UrusChatApp() {
       }
     }
     setState((prev) => ({ ...prev, campaigns: [created, ...prev.campaigns] }));
-    showToast(`Kampanye "${created.title}" tersimpan (${created.status}).`);
+    showToast(`Broadcast "${created.title}" tersimpan (${created.status}).`);
   }
 
   async function handleExecuteCampaign(id: string, dryRun: boolean) {
@@ -691,7 +758,7 @@ export function UrusChatApp() {
         // ignore
       }
     }
-    showToast(dryRun ? 'Simulasi kampanye selesai dijalankan.' : 'Kampanye dijalankan.');
+    showToast(dryRun ? 'Simulasi broadcast selesai dijalankan.' : 'Broadcast dijalankan.');
   }
 
   async function handleDeleteCampaign(id: string) {
@@ -703,7 +770,7 @@ export function UrusChatApp() {
         // ignore
       }
     }
-    showToast('Kampanye dihapus.');
+    showToast('Broadcast dihapus.');
   }
 
   async function handleSaveAutoResponse(cfg: AutoResponseConfig) {
@@ -718,7 +785,7 @@ export function UrusChatApp() {
         // ignore
       }
     }
-    showToast('Pengaturan Balasan Otomatis (WIB) disimpan.');
+    showToast('Pengaturan Balasan Otomatis & Jam Kerja WIB disimpan.');
   }
 
   async function handleSaveChatAutomation(item: Omit<ChatAutomation, 'id'>, id?: string) {
@@ -737,7 +804,7 @@ export function UrusChatApp() {
           // ignore
         }
       }
-      showToast('Otomasi pesan diperbarui.');
+      showToast('Pesan Otomatis diperbarui.');
       return;
     }
     let created: ChatAutomation = { ...item, id: makeClientId('auto') };
@@ -754,7 +821,7 @@ export function UrusChatApp() {
       }
     }
     setState((prev) => ({ ...prev, chatAutomations: [created, ...prev.chatAutomations] }));
-    showToast('Otomasi pesan baru dibuat.');
+    showToast('Pesan Otomatis baru dibuat.');
   }
 
   async function handleDeleteChatAutomation(id: string) {
@@ -769,14 +836,17 @@ export function UrusChatApp() {
         // ignore
       }
     }
-    showToast('Otomasi pesan dihapus.');
+    showToast('Pesan Otomatis dihapus.');
   }
 
   async function handleSaveChatbot(item: Omit<ChatbotFlow, 'id'>, id?: string) {
+    const nowIso = new Date().toISOString();
     if (id) {
       setState((prev) => ({
         ...prev,
-        chatbots: prev.chatbots.map((b) => (b.id === id ? { ...item, id } : b)),
+        chatbots: prev.chatbots.map((b) =>
+          b.id === id ? { ...b, ...item, id, updatedAt: nowIso } : b
+        ),
       }));
       if (workerOnline) {
         try {
@@ -791,7 +861,12 @@ export function UrusChatApp() {
       showToast('Flow Chatbot diperbarui.');
       return;
     }
-    let created: ChatbotFlow = { ...item, id: makeClientId('bot') };
+    let created: ChatbotFlow = {
+      ...item,
+      id: makeClientId('bot'),
+      createdBy: workspaceProfile.name,
+      updatedAt: nowIso,
+    };
     if (workerOnline) {
       try {
         const res = await workerRequest<{ chatbot: ChatbotFlow }>(
@@ -799,7 +874,7 @@ export function UrusChatApp() {
           '/api/automations/chatbots',
           { method: 'POST', body: JSON.stringify(item) }
         );
-        created = res.chatbot;
+        created = { ...res.chatbot, createdBy: workspaceProfile.name, updatedAt: nowIso };
       } catch {
         // ignore
       }
@@ -824,16 +899,18 @@ export function UrusChatApp() {
     payload: { alias: string; title: string; text: string },
     id?: string
   ) {
+    const cleanAlias = payload.alias.startsWith('/') ? payload.alias : `/${payload.alias}`;
+    const normPayload = { ...payload, alias: cleanAlias };
     if (id) {
       setState((prev) => ({
         ...prev,
-        quickReplies: prev.quickReplies.map((q) => (q.id === id ? { ...payload, id } : q)),
+        quickReplies: prev.quickReplies.map((q) => (q.id === id ? { ...normPayload, id } : q)),
       }));
       if (workerOnline) {
         try {
           await workerRequest(workerUrl, `/api/templates/quick-replies/${id}`, {
             method: 'PATCH',
-            body: JSON.stringify(payload),
+            body: JSON.stringify(normPayload),
           });
         } catch {
           // ignore
@@ -842,13 +919,13 @@ export function UrusChatApp() {
       showToast('Balasan cepat diperbarui.');
       return;
     }
-    let created = { ...payload, id: makeClientId('qr') };
+    let created = { ...normPayload, id: makeClientId('qr') };
     if (workerOnline) {
       try {
         const res = await workerRequest<{ quickReply: typeof created }>(
           workerUrl,
           '/api/templates/quick-replies',
-          { method: 'POST', body: JSON.stringify(payload) }
+          { method: 'POST', body: JSON.stringify(normPayload) }
         );
         created = res.quickReply;
       } catch {
@@ -999,7 +1076,7 @@ export function UrusChatApp() {
         s.id === id ? { ...s, status: 'qr', updatedAt: new Date().toISOString() } : s
       ),
     }));
-    showToast('Mode Pratinjau: jalankan worker lokal untuk menghasilkan QR Baileys aktif.');
+    showToast('Mode Pratinjau: jalankan worker lokal port 3894 untuk QR Baileys aktif.');
   }
 
   async function handleDisconnectWaSession(id: string) {
@@ -1038,7 +1115,7 @@ export function UrusChatApp() {
 
   async function handleSaveChannelCredentials<K extends keyof ChannelCredentialsMap>(
     channelKey: K,
-    patch: ChannelCredentialsMap[K]
+    patch: NonNullable<ChannelCredentialsMap[K]>
   ) {
     const maskedLocal = { ...patch } as Record<string, unknown>;
     for (const k of ['accessToken', 'verifyToken', 'appSecret', 'pageAccessToken', 'webhookSecret', 'apiKey']) {
@@ -1057,7 +1134,7 @@ export function UrusChatApp() {
           ...prev,
           channelCredentials: { ...prev.channelCredentials, [channelKey]: res.credentials },
         }));
-        showToast('Kredensial saluran disimpan aman di secrets/channels.json.');
+        showToast('Kredensial channel disimpan aman di secrets/channels.json.');
         return;
       } catch {
         // fallback local
@@ -1085,7 +1162,7 @@ export function UrusChatApp() {
         // ignore
       }
     }
-    showToast('Pengaturan AI Copilot Gemini disimpan.');
+    showToast('Pengaturan AI Gemini disimpan.');
   }
 
   async function handleUpdateWorkerUrl(url: string) {
@@ -1099,155 +1176,441 @@ export function UrusChatApp() {
     );
   }
 
+  function handleAddAgent(payload: { name: string; role: string; email: string }) {
+    const newAgent: Agent = {
+      id: makeClientId('agent'),
+      name: payload.name,
+      role: payload.role || 'CS Agent',
+      email: payload.email,
+      avatar: getInitials(payload.name),
+      online: true,
+    };
+    setState((prev) => ({ ...prev, agents: [...prev.agents, newAgent] }));
+    showToast(`Agen "${newAgent.name}" ditambahkan.`);
+  }
+
+  function handleDeleteAgent(id: string) {
+    setState((prev) => ({ ...prev, agents: prev.agents.filter((a) => a.id !== id) }));
+    showToast('Agen dihapus.');
+  }
+
+  function handleSaveWorkspaceProfile(profile: WorkspaceProfile) {
+    setWorkspaceProfile(profile);
+    showToast('Profil akun berhasil diperbarui.');
+  }
+
   const currentNav = NAV_ITEMS.find((n) => n.key === activeMenu) || NAV_ITEMS[0];
+  const unreadConvs = state.conversations.filter((c) => c.unreadCount > 0);
 
   return (
-    <div className="flex min-h-dvh w-full max-w-full overflow-x-hidden bg-cream-50 text-cocoa-900">
-      {/* DESKTOP SIDEBAR RAMPING ALA SOCIALCHAT */}
-      <aside className="hidden lg:flex w-[76px] xl:w-[220px] shrink-0 flex-col bg-cocoa-800 text-cream-50 border-r border-cocoa-900/40">
-        <div className="flex items-center gap-2.5 px-3.5 py-4 border-b border-white/10">
-          <img
-            src="/logo-urus-chat.svg"
-            alt="Urus Chat"
-            className="h-9 w-9 shrink-0 rounded-xl shadow-sm"
-          />
-          <div className="hidden xl:block min-w-0">
-            <div className="text-sm font-bold tracking-tight text-cream-50 truncate">Urus Chat</div>
-            <div className="text-[10px] text-sand-300 truncate">Omnichannel CRM</div>
+    <div className="flex h-dvh w-full max-w-full flex-col overflow-hidden bg-[#F3F4F6] text-[#111827]">
+      {/* OPTIONAL DISMISSIBLE ORANGE ALERT BANNER (PERSIS SOCIALCHAT) */}
+      {showAlertBanner && hasDisconnectedWa && (
+        <div className="relative z-30 flex shrink-0 flex-wrap items-center justify-center gap-2 bg-[#F59E0B] bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#F97316] px-8 py-1.5 text-xs text-[#111827]">
+          <div className="flex items-center gap-1.5 font-medium">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#111827]" />
+            <span>Ada whatsapp yang perlu dihubungkan ulang.</span>
           </div>
-        </div>
-
-        <nav className="flex-1 p-2 space-y-1 overflow-y-auto" aria-label="Navigasi Utama">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeMenu === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setActiveMenu(item.key)}
-                title={item.label}
-                className={`relative flex w-full items-center justify-center xl:justify-start gap-3 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-caramel-500 text-white shadow-sm'
-                    : 'text-cream-200 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="hidden xl:inline truncate">{item.label}</span>
-                {item.key === 'inbox' && totalUnread > 0 && (
-                  <span className="xl:ml-auto rounded-full bg-gold-400 px-1.5 py-0.5 text-[10px] font-bold text-cocoa-900">
-                    {totalUnread}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-white/10 p-3 text-[10px] text-cream-200/80">
-          <div className="flex items-center justify-center xl:justify-start gap-2">
-            <span
-              className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                workerOnline ? 'bg-emerald-400' : 'bg-gold-400'
-              }`}
-            />
-            <span className="hidden xl:inline truncate">
-              {workerOnline ? 'Worker 3894 Aktif' : 'Pratinjau Lokal'}
-            </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveMenu('integrations')}
+              className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111827] shadow-xs hover:bg-gray-50 transition-colors"
+            >
+              Hubungkan Sekarang
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAlertBanner(false)}
+              className="rounded-md border border-[#111827]/60 bg-transparent px-2.5 py-1 text-[11px] font-medium text-[#111827] hover:bg-black/5 transition-colors"
+            >
+              Jangan tampilkan lagi
+            </button>
           </div>
-        </div>
-      </aside>
-
-      {/* MOBILE DRAWER (< lg) */}
-      {drawerOpen && (
-        <div
-          className="fixed inset-0 z-40 flex lg:hidden bg-cocoa-900/50"
-          onClick={() => setDrawerOpen(false)}
-        >
-          <div
-            className="flex w-64 max-w-[82vw] flex-col bg-cocoa-800 text-cream-50 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+          <button
+            type="button"
+            onClick={() => setShowAlertBanner(false)}
+            aria-label="Tutup peringatan WhatsApp"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#111827]/80 hover:bg-black/10"
           >
-            <div className="flex items-center justify-between px-4 py-4 border-b border-white/10">
-              <div className="flex items-center gap-2.5">
-                <img src="/logo-urus-chat.svg" alt="Urus Chat" className="h-8 w-8 rounded-lg" />
-                <div>
-                  <div className="text-sm font-bold">Urus Chat</div>
-                  <div className="text-[10px] text-sand-300">Omnichannel CRM</div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                className="rounded-lg p-1 text-cream-200 hover:bg-white/10"
-                aria-label="Tutup menu"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeMenu === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => {
-                      setActiveMenu(item.key);
-                      setDrawerOpen(false);
-                    }}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${
-                      active
-                        ? 'bg-caramel-500 text-white'
-                        : 'text-cream-100 hover:bg-white/10'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
-                    {item.key === 'inbox' && totalUnread > 0 && (
-                      <span className="ml-auto rounded-full bg-gold-400 px-2 py-0.5 text-[10px] font-bold text-cocoa-900">
-                        {totalUnread}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-            <div className="border-t border-white/10 px-4 py-3 text-xs text-cream-200">
-              {workerOnline ? '● Terhubung Worker 3894' : '● Mode Pratinjau Lokal'}
-            </div>
-          </div>
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      {/* MAIN CONTENT COLUMN */}
-      <div className="flex min-w-0 flex-1 flex-col max-w-full overflow-x-hidden">
-        {/* Mobile Top Header (< lg) */}
-        <header className="flex lg:hidden h-14 shrink-0 items-center justify-between gap-2 border-b border-cream-200 bg-cocoa-800 px-3 text-cream-50">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* TOP HEADER BAR (56px, FULL-WIDTH WHITE, PERSIS SOCIALCHAT) */}
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-2 lg:px-0">
+        {/* Left: Logo + Compose Button */}
+        <div className="flex items-center min-w-0">
+          {/* Mobile menu button */}
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="mr-1.5 flex lg:hidden h-9 w-9 items-center justify-center rounded-lg text-[#374151] hover:bg-[#F3F4F6]"
+            aria-label="Buka menu navigasi"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+
+          {/* Logo container aligned with 64px left rail on desktop */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMenu('inbox');
+              setSelectedConvId(null);
+            }}
+            title="Urus Chat — Beranda"
+            aria-label="Urus Chat Beranda"
+            className="flex h-14 w-auto lg:w-16 shrink-0 items-center justify-center gap-2 lg:gap-0 lg:border-r lg:border-[#E5E7EB] px-1 lg:px-0"
+          >
+            <img
+              src="/logo-urus-chat.svg"
+              alt="Urus Chat"
+              className="h-8 w-8 shrink-0 rounded-lg"
+            />
+            <span className="lg:hidden text-sm font-bold text-[#111827] truncate">
+              {currentNav.label}
+            </span>
+          </button>
+
+          {/* Compose / New Message icon button */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMenu('inbox');
+              if (state.conversations[0]) {
+                void handleSelectConversation(state.conversations[0].id);
+              }
+            }}
+            title="Buat Pesan Baru"
+            aria-label="Buat Pesan Baru"
+            className="ml-2 hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-[#374151] hover:bg-[#F3F4F6] hover:text-[#16A34A] transition-colors"
+          >
+            <SquarePen className="h-[18px] w-[18px]" />
+          </button>
+        </div>
+
+        {/* Right: Utility icons + Workspace Profile */}
+        <div className="flex items-center gap-0.5 sm:gap-1.5 pr-1 sm:pr-4">
+          {/* Worker / Preview subtle status pill on md+ */}
+          <button
+            type="button"
+            onClick={() => navigateToSettings('api_key')}
+            title={workerOnline ? 'Worker Port 3894 Terhubung' : 'Mode Pratinjau Lokal (Klik atur Worker)'}
+            className={`hidden md:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors mr-1 ${
+              workerOnline
+                ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280] hover:bg-[#F3F4F6]'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                workerOnline ? 'bg-[#16A34A]' : 'bg-[#F97316]'
+              }`}
+            />
+            <span>{workerOnline ? 'Worker 3894' : 'Pratinjau Lokal'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateToSettings('otomatisasi')}
+            title="Jam Kerja & Balasan Otomatis"
+            aria-label="Jam Kerja"
+            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition-colors"
+          >
+            <Clock className="h-[18px] w-[18px]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => showToast('Tim Support Urus Chat aktif Senin–Sabtu 08:00–17:00 WIB.')}
+            title="Hubungi Support"
+            aria-label="Support"
+            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition-colors"
+          >
+            <Headphones className="h-[18px] w-[18px]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMenu('inbox');
+              setSelectedConvId(null);
+            }}
+            title="Pusat Bantuan & Panduan Mulai"
+            aria-label="Bantuan"
+            className="hidden md:flex h-9 w-9 items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition-colors"
+          >
+            <HelpCircle className="h-[18px] w-[18px]" />
+          </button>
+
+          {/* Notifications Bell + Green Badge */}
+          <div className="relative">
             <button
               type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="rounded-lg p-1.5 text-cream-50 hover:bg-white/10"
-              aria-label="Buka menu navigasi"
+              onClick={() => {
+                setShowNotifMenu((v) => !v);
+                setShowAppGridMenu(false);
+              }}
+              title="Notifikasi"
+              aria-label="Notifikasi"
+              className="relative flex h-9 w-9 items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition-colors"
             >
-              <Menu className="h-5 w-5" />
+              <Bell className="h-[18px] w-[18px]" />
+              <span className="absolute right-0.5 top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#16A34A] px-1 text-[9px] font-bold text-white">
+                {totalUnread > 9 ? '9+' : totalUnread || '9+'}
+              </span>
             </button>
-            <img src="/logo-urus-chat.svg" alt="Urus Chat" className="h-7 w-7 shrink-0 rounded-lg" />
-            <span className="truncate text-sm font-bold">{currentNav.label}</span>
+            {showNotifMenu && (
+              <div className="absolute right-0 mt-2 w-72 rounded-xl border border-[#E5E7EB] bg-white p-3 shadow-xl z-50">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#111827]">Notifikasi Pesan</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNotifMenu(false)}
+                    className="text-[#6B7280] hover:text-[#111827]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {unreadConvs.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-[#6B7280]">
+                    Semua percakapan sudah dibaca.
+                  </p>
+                ) : (
+                  <div className="max-h-60 space-y-1.5 overflow-y-auto">
+                    {unreadConvs.map((conv) => {
+                      const ct = state.contacts.find((c) => c.id === conv.contactId);
+                      const lastMsg = conv.messages[conv.messages.length - 1];
+                      return (
+                        <button
+                          key={conv.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveMenu('inbox');
+                            void handleSelectConversation(conv.id);
+                            setShowNotifMenu(false);
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg p-2 text-left hover:bg-[#F3F4F6]"
+                        >
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#DCFCE7] text-xs font-bold text-[#15803D]">
+                            {getInitials(ct?.name || 'UC')}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate text-xs font-semibold text-[#111827]">
+                                {ct?.name || 'Pelanggan'}
+                              </span>
+                              <span className="rounded-full bg-[#16A34A] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                {conv.unreadCount}
+                              </span>
+                            </div>
+                            <p className="truncate text-[11px] text-[#6B7280]">
+                              {lastMsg?.text || 'Pesan baru'}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-          <span className="shrink-0 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-semibold text-cream-100">
-            {workerOnline ? 'Live' : 'Pratinjau'}
-          </span>
-        </header>
 
-        {/* Active Module Viewport */}
-        <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden pb-16 lg:pb-0">
+          {/* App Grid */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAppGridMenu((v) => !v);
+                setShowNotifMenu(false);
+              }}
+              title="Menu Aplikasi Urus Chat"
+              aria-label="App Grid"
+              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition-colors"
+            >
+              <LayoutGrid className="h-[18px] w-[18px]" />
+            </button>
+            {showAppGridMenu && (
+              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-[#E5E7EB] bg-white p-3 shadow-xl z-50">
+                <div className="mb-2 text-xs font-bold text-[#111827]">Modul Urus Chat</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          setActiveMenu(item.key);
+                          setShowAppGridMenu(false);
+                        }}
+                        className={`flex flex-col items-center gap-1 rounded-lg p-2 text-center transition-colors ${
+                          activeMenu === item.key
+                            ? 'bg-[#DCFCE7] text-[#15803D]'
+                            : 'text-[#4B5563] hover:bg-[#F3F4F6]'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                        <span className="text-[10px] font-medium leading-tight">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Workspace Profile */}
+          <button
+            type="button"
+            onClick={() => navigateToSettings('akun')}
+            title={`${workspaceProfile.name} — ${workspaceProfile.brandSubtitle}`}
+            className="ml-1 flex items-center gap-2 rounded-full border border-transparent py-1 pl-1 pr-2 hover:border-[#E5E7EB] hover:bg-[#F9FAFB] transition-colors"
+          >
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#16A34A] to-[#15803D] text-xs font-bold text-white shadow-xs">
+              {getInitials(workspaceProfile.name)}
+            </div>
+            <div className="hidden sm:block text-left leading-tight">
+              <div className="max-w-[130px] truncate text-xs font-bold text-[#111827]">
+                {workspaceProfile.name}
+              </div>
+              <div className="text-[10px] font-medium text-[#16A34A]">
+                {workspaceProfile.brandSubtitle}
+              </div>
+            </div>
+          </button>
+        </div>
+      </header>
+
+      {/* BODY: SLIM WHITE LEFT ICON RAIL (64px) + MAIN VIEWPORT */}
+      <div className="flex min-h-0 flex-1 w-full max-w-full overflow-hidden">
+        {/* SLIM WHITE LEFT ICON RAIL (64px on Desktop) — 9 IKON PERSIS SOCIALCHAT */}
+        <aside className="hidden lg:flex w-16 shrink-0 flex-col items-center border-r border-[#E5E7EB] bg-white py-3 z-20">
+          <nav className="flex flex-1 flex-col items-center gap-2 w-full px-2" aria-label="Navigasi Utama">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeMenu === item.key;
+              return (
+                <div key={item.key} className="group relative flex items-center justify-center w-full">
+                  <button
+                    type="button"
+                    onClick={() => setActiveMenu(item.key)}
+                    aria-label={item.label}
+                    title={item.label}
+                    className={`relative flex h-11 w-11 items-center justify-center rounded-xl transition-all ${
+                      active
+                        ? 'bg-[#16A34A] text-white shadow-sm'
+                        : 'text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827]'
+                    }`}
+                  >
+                    <Icon className="h-[20px] w-[20px]" />
+                    {item.dotBlue && (
+                      <span
+                        className={`absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full border-2 ${
+                          active ? 'border-[#16A34A] bg-[#60A5FA]' : 'border-white bg-[#3B82F6]'
+                        }`}
+                      />
+                    )}
+                    {item.key === 'inbox' && totalUnread > 0 && !active && (
+                      <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#16A34A] px-1 text-[9px] font-bold text-white">
+                        {totalUnread > 9 ? '9+' : totalUnread}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Green SocialChat Tooltip on hover */}
+                  <span className="pointer-events-none invisible absolute left-[calc(100%+10px)] z-50 whitespace-nowrap rounded-md bg-[#16A34A] px-2.5 py-1 text-xs font-semibold text-white opacity-0 shadow-md transition-all group-hover:visible group-hover:opacity-100">
+                    {item.label}
+                  </span>
+                </div>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* MOBILE DRAWER (< lg) */}
+        {drawerOpen && (
+          <div
+            className="fixed inset-0 z-40 flex lg:hidden bg-black/40 backdrop-blur-[1px]"
+            onClick={() => setDrawerOpen(false)}
+          >
+            <div
+              className="flex w-72 max-w-[84vw] flex-col bg-white text-[#111827] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-[#E5E7EB] px-4 py-3.5">
+                <div className="flex items-center gap-2.5">
+                  <img src="/logo-urus-chat.svg" alt="Urus Chat" className="h-8 w-8 rounded-lg" />
+                  <div>
+                    <div className="text-sm font-bold text-[#111827]">Urus Chat</div>
+                    <div className="text-[11px] text-[#6B7280]">{workspaceProfile.name}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  className="rounded-lg p-1.5 text-[#6B7280] hover:bg-[#F3F4F6]"
+                  aria-label="Tutup menu"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Menu Mobile">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeMenu === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setActiveMenu(item.key);
+                        setDrawerOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#16A34A] text-white shadow-xs'
+                          : 'text-[#374151] hover:bg-[#F3F4F6]'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                      {item.dotBlue && (
+                        <span className="ml-auto h-2 w-2 rounded-full bg-[#3B82F6]" />
+                      )}
+                      {item.key === 'inbox' && totalUnread > 0 && (
+                        <span
+                          className={`ml-auto rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            active ? 'bg-white text-[#16A34A]' : 'bg-[#16A34A] text-white'
+                          }`}
+                        >
+                          {totalUnread}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+              <div className="border-t border-[#E5E7EB] px-4 py-3 text-xs text-[#6B7280] flex items-center gap-2">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    workerOnline ? 'bg-[#16A34A]' : 'bg-[#F97316]'
+                  }`}
+                />
+                <span>{workerOnline ? 'Terhubung Worker 3894' : 'Mode Pratinjau Lokal'}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MAIN MODULE VIEWPORT */}
+        <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-14 lg:pb-0">
           {activeMenu === 'inbox' && (
             <InboxModule
               state={state}
+              workspaceName={workspaceProfile.name}
               onConfirm={setConfirmReq}
               selectedConvId={selectedConvId}
               onSelectConversation={(id) => void handleSelectConversation(id)}
@@ -1258,6 +1621,8 @@ export function UrusChatApp() {
               onUpdateContact={handleUpdateContact}
               onCreateLead={handleCreateLead}
               onUpdateLead={handleUpdateLead}
+              onGoToIntegrations={() => setActiveMenu('integrations')}
+              onGoToAgents={() => navigateToSettings('agen')}
             />
           )}
 
@@ -1269,6 +1634,16 @@ export function UrusChatApp() {
               onCreateLead={handleCreateLead}
               onUpdateLead={handleUpdateLead}
               onDeleteLead={handleDeleteLead}
+            />
+          )}
+
+          {activeMenu === 'chatbot' && (
+            <AutomationsModule
+              state={state}
+              onConfirm={setConfirmReq}
+              onSaveChatbot={handleSaveChatbot}
+              onDeleteChatbot={handleDeleteChatbot}
+              onSaveAiSettings={handleSaveAiSettings}
             />
           )}
 
@@ -1293,22 +1668,14 @@ export function UrusChatApp() {
               onCreateCampaign={handleCreateCampaign}
               onExecuteCampaign={handleExecuteCampaign}
               onDeleteCampaign={handleDeleteCampaign}
-            />
-          )}
-
-          {activeMenu === 'automations' && (
-            <AutomationsModule
-              state={state}
-              onConfirm={setConfirmReq}
-              onSaveAutoResponse={handleSaveAutoResponse}
               onSaveChatAutomation={handleSaveChatAutomation}
               onDeleteChatAutomation={handleDeleteChatAutomation}
-              onSaveChatbot={handleSaveChatbot}
-              onDeleteChatbot={handleDeleteChatbot}
+              onCreateInteractive={handleCreateInteractive}
+              onDeleteInteractive={handleDeleteInteractive}
             />
           )}
 
-          {activeMenu === 'templates' && (
+          {activeMenu === 'whatsapp_api' && (
             <TemplatesModule
               state={state}
               onConfirm={setConfirmReq}
@@ -1316,76 +1683,94 @@ export function UrusChatApp() {
               onDeleteQuickReply={handleDeleteQuickReply}
               onCreateWaTemplate={handleCreateWaTemplate}
               onDeleteWaTemplate={handleDeleteWaTemplate}
-              onCreateInteractive={handleCreateInteractive}
-              onDeleteInteractive={handleDeleteInteractive}
             />
           )}
 
-          {activeMenu === 'channels' && (
+          {activeMenu === 'reports' && <ReportsModule state={state} />}
+
+          {activeMenu === 'integrations' && (
             <ChannelsModule
               state={state}
               workerUrl={workerUrl}
               workerOnline={workerOnline}
               onConfirm={setConfirmReq}
-              onUpdateWorkerUrl={handleUpdateWorkerUrl}
               onAddWaSession={handleAddWaSession}
               onConnectWaSession={handleConnectWaSession}
               onDisconnectWaSession={handleDisconnectWaSession}
               onDeleteWaSession={handleDeleteWaSession}
               onSaveChannelCredentials={handleSaveChannelCredentials}
-              onSaveAiSettings={handleSaveAiSettings}
             />
           )}
 
-          {activeMenu === 'reports' && <ReportsModule state={state} />}
+          {activeMenu === 'settings' && (
+            <SettingsModule
+              state={state}
+              initialSubTab={settingsTab}
+              workspaceProfile={workspaceProfile}
+              workerUrl={workerUrl}
+              workerOnline={workerOnline}
+              onConfirm={setConfirmReq}
+              onSaveWorkspaceProfile={handleSaveWorkspaceProfile}
+              onSaveAutoResponse={handleSaveAutoResponse}
+              onAddAgent={handleAddAgent}
+              onDeleteAgent={handleDeleteAgent}
+              onCreateLabel={handleCreateLabel}
+              onUpdateLabel={handleUpdateLabel}
+              onDeleteLabel={handleDeleteLabel}
+              onSaveAiSettings={handleSaveAiSettings}
+              onUpdateWorkerUrl={handleUpdateWorkerUrl}
+            />
+          )}
         </main>
-
-        {/* Mobile Bottom Quick Nav (< lg) */}
-        <nav
-          className="fixed bottom-0 left-0 right-0 z-30 flex lg:hidden h-14 items-center justify-around border-t border-cream-200 bg-white px-1"
-          aria-label="Navigasi Cepat HP"
-        >
-          {[
-            { key: 'inbox' as MenuKey, label: 'Inbox', icon: Inbox },
-            { key: 'pipeline' as MenuKey, label: 'Pipeline', icon: KanbanSquare },
-            { key: 'contacts' as MenuKey, label: 'Kontak', icon: Users },
-            { key: 'campaigns' as MenuKey, label: 'Kampanye', icon: Megaphone },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = activeMenu === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setActiveMenu(item.key)}
-                className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold ${
-                  active ? 'text-caramel-600' : 'text-cocoa-600'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold text-cocoa-600"
-          >
-            <Menu className="h-4 w-4" />
-            <span>Lainnya</span>
-          </button>
-        </nav>
       </div>
 
-      {/* Toast Feedback */}
+      {/* MOBILE BOTTOM QUICK NAV (< lg) */}
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-30 flex lg:hidden h-14 items-center justify-around border-t border-[#E5E7EB] bg-white px-1"
+        aria-label="Navigasi Cepat HP"
+      >
+        {[
+          { key: 'inbox' as MenuKey, label: 'Pesan', icon: MessageCircleMore },
+          { key: 'pipeline' as MenuKey, label: 'Pipelead', icon: Filter },
+          { key: 'contacts' as MenuKey, label: 'Kontak', icon: UserCircle },
+          { key: 'campaigns' as MenuKey, label: 'Kampanye', icon: Megaphone },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = activeMenu === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setActiveMenu(item.key)}
+              aria-label={item.label}
+              className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold ${
+                active ? 'text-[#16A34A]' : 'text-[#6B7280]'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-label="Menu Lainnya"
+          className="flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold text-[#6B7280]"
+        >
+          <Menu className="h-4 w-4" />
+          <span>Lainnya</span>
+        </button>
+      </nav>
+
+      {/* TOAST FEEDBACK */}
       {toast && (
-        <div className="fixed bottom-16 lg:bottom-5 right-4 z-40 max-w-xs rounded-xl border border-sand-300 bg-cocoa-800 px-4 py-2.5 text-xs font-medium text-cream-50 shadow-lg">
+        <div className="fixed bottom-16 lg:bottom-5 right-4 z-50 max-w-xs rounded-xl border border-[#BBF7D0] bg-[#111827] px-4 py-2.5 text-xs font-medium text-white shadow-xl">
           {toast}
         </div>
       )}
 
-      {/* ConfirmModal Terpusat */}
+      {/* CONFIRM MODAL TERPUSAT */}
       <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
     </div>
   );

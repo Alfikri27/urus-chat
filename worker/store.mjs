@@ -60,6 +60,10 @@ export function createSeedData() {
         channelType: 'whatsapp',
         labelIds: ['lbl-vip', 'lbl-reseller'],
         notes: 'Owner Kafe Indah Bandung, rutin pesan biji kopi Arabika Gayo 25kg/bulan.',
+        alamat: 'Jl. Dago No. 42, Bandung',
+        tanggalLahir: '1992-05-14',
+        perusahaan: 'Kafe Indah Bandung',
+        jabatan: 'Founder & Owner',
         lastActiveAt: isoHoursAgo(0.2),
         createdAt: isoHoursAgo(120),
       },
@@ -72,6 +76,10 @@ export function createSeedData() {
         channelType: 'whatsapp_api',
         labelIds: ['lbl-payment'],
         notes: 'Order 15 box Hampers Kopi Sidiq Signature untuk klien kantor.',
+        alamat: 'Mega Kuningan, Jakarta Selatan',
+        tanggalLahir: '1990-08-22',
+        perusahaan: 'PT Karya Mandiri Digital',
+        jabatan: 'Operations Manager',
         lastActiveAt: isoHoursAgo(0.5),
         createdAt: isoHoursAgo(96),
       },
@@ -84,6 +92,10 @@ export function createSeedData() {
         channelType: 'instagram',
         labelIds: ['lbl-promo', 'lbl-followup'],
         notes: 'Tertarik paket custom sleeve hampers untuk event akhir tahun.',
+        alamat: 'Kemang Timur No. 18, Jakarta',
+        tanggalLahir: '1995-11-03',
+        perusahaan: 'Studio Arca Creative',
+        jabatan: 'Brand Director',
         lastActiveAt: isoHoursAgo(1.1),
         createdAt: isoHoursAgo(72),
       },
@@ -96,6 +108,10 @@ export function createSeedData() {
         channelType: 'whatsapp',
         labelIds: ['lbl-reseller', 'lbl-vip'],
         notes: 'Procurement Hotel Nusantara Jakarta, negosiasi kontrak supply 6 bulan.',
+        alamat: 'Jl. Sudirman Kav. 52, Jakarta',
+        tanggalLahir: '1986-02-19',
+        perusahaan: 'Hotel Nusantara Group',
+        jabatan: 'Head of Procurement',
         lastActiveAt: isoHoursAgo(2.3),
         createdAt: isoHoursAgo(150),
       },
@@ -108,6 +124,10 @@ export function createSeedData() {
         channelType: 'facebook',
         labelIds: ['lbl-complaint'],
         notes: 'Paket datang dengan 1 kaleng penyok, butuh penggantian cepat.',
+        alamat: 'Jl. Margonda Raya No. 88, Depok',
+        tanggalLahir: '1994-07-09',
+        perusahaan: 'Toko Kue Manis',
+        jabatan: 'Pemilik Usaha',
         lastActiveAt: isoHoursAgo(3.2),
         createdAt: isoHoursAgo(60),
       },
@@ -120,6 +140,10 @@ export function createSeedData() {
         channelType: 'webchat',
         labelIds: ['lbl-followup'],
         notes: 'Tanya paket langganan kopi pantry kantor 40 karyawan.',
+        alamat: 'BSD Green Office Park, Tangerang',
+        tanggalLahir: '1993-03-27',
+        perusahaan: 'Startupku Teknologi',
+        jabatan: 'People & Workplace Lead',
         lastActiveAt: isoHoursAgo(4.5),
         createdAt: isoHoursAgo(40),
       },
@@ -132,6 +156,10 @@ export function createSeedData() {
         channelType: 'whatsapp_api',
         labelIds: ['lbl-promo'],
         notes: 'Repeat buyer retail 3x, suka varian Toraja & House Blend.',
+        alamat: 'Bintaro Sektor 9, Tangerang Selatan',
+        tanggalLahir: '1997-12-01',
+        perusahaan: 'Freelance Designer',
+        jabatan: 'UI/UX Designer',
         lastActiveAt: isoHoursAgo(8),
         createdAt: isoHoursAgo(200),
       },
@@ -144,6 +172,10 @@ export function createSeedData() {
         channelType: 'whatsapp',
         labelIds: ['lbl-reseller'],
         notes: 'Calon reseller area Surabaya Timur, minta katalog & sampel.',
+        alamat: 'Jl. Dharmahusada No. 110, Surabaya',
+        tanggalLahir: '1991-09-15',
+        perusahaan: 'Kedai Nugroho',
+        jabatan: 'Owner & Roaster',
         lastActiveAt: isoHoursAgo(14),
         createdAt: isoHoursAgo(180),
       },
@@ -1210,6 +1242,10 @@ export function createStore(options = {}) {
       channelType: payload.channelType || channel.type,
       labelIds: Array.isArray(payload.labelIds) ? [...new Set(payload.labelIds)] : [],
       notes: String(payload.notes || '').trim(),
+      alamat: String(payload.alamat || '').trim(),
+      tanggalLahir: String(payload.tanggalLahir || '').trim(),
+      perusahaan: String(payload.perusahaan || '').trim(),
+      jabatan: String(payload.jabatan || '').trim(),
       lastActiveAt: now,
       createdAt: now,
     };
@@ -1225,6 +1261,10 @@ export function createStore(options = {}) {
     if (patch.phone !== undefined) contact.phone = String(patch.phone).trim();
     if (patch.email !== undefined) contact.email = String(patch.email).trim();
     if (patch.notes !== undefined) contact.notes = String(patch.notes).trim();
+    if (patch.alamat !== undefined) contact.alamat = String(patch.alamat).trim();
+    if (patch.tanggalLahir !== undefined) contact.tanggalLahir = String(patch.tanggalLahir).trim();
+    if (patch.perusahaan !== undefined) contact.perusahaan = String(patch.perusahaan).trim();
+    if (patch.jabatan !== undefined) contact.jabatan = String(patch.jabatan).trim();
     if (patch.channelId) {
       const ch = state.channels.find((c) => c.id === patch.channelId);
       if (ch) {
@@ -1253,7 +1293,18 @@ export function createStore(options = {}) {
   }
 
   function exportContactsCsv() {
-    const header = ['Nama', 'Telepon', 'Email', 'Saluran', 'Label', 'Catatan'];
+    const header = [
+      'Nama',
+      'Telepon',
+      'Email',
+      'Saluran',
+      'Label',
+      'Catatan',
+      'Alamat',
+      'Tanggal Lahir',
+      'Perusahaan',
+      'Jabatan',
+    ];
     const lines = [header.join(',')];
     for (const c of state.contacts) {
       const labelNames = (c.labelIds || [])
@@ -1267,6 +1318,10 @@ export function createStore(options = {}) {
           escapeCsvCell(c.channelType),
           escapeCsvCell(labelNames),
           escapeCsvCell(c.notes),
+          escapeCsvCell(c.alamat || ''),
+          escapeCsvCell(c.tanggalLahir || ''),
+          escapeCsvCell(c.perusahaan || ''),
+          escapeCsvCell(c.jabatan || ''),
         ].join(',')
       );
     }
@@ -1304,6 +1359,10 @@ export function createStore(options = {}) {
         if (found) labelIds.push(found.id);
       }
       const notes = (r[5] || '').trim();
+      const alamat = (r[6] || '').trim();
+      const tanggalLahir = (r[7] || '').trim();
+      const perusahaan = (r[8] || '').trim();
+      const jabatan = (r[9] || '').trim();
       imported.push(
         createContact({
           name: name || phone,
@@ -1313,6 +1372,10 @@ export function createStore(options = {}) {
           channelType: matchedCh.type,
           labelIds,
           notes,
+          alamat,
+          tanggalLahir,
+          perusahaan,
+          jabatan,
         })
       );
     }

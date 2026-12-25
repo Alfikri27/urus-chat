@@ -1,15 +1,33 @@
-export type ChannelType = 'whatsapp' | 'whatsapp_api' | 'instagram' | 'facebook' | 'webchat';
+export type ChannelType =
+  | 'whatsapp'
+  | 'whatsapp_api'
+  | 'instagram'
+  | 'facebook'
+  | 'webchat'
+  | 'linkchat'
+  | 'telegram'
+  | 'gmail';
+
 export type ConversationStatus = 'open' | 'pending' | 'resolved';
 export type LeadStatus = 'open' | 'won' | 'lost';
+
 export type MenuKey =
   | 'inbox'
   | 'pipeline'
+  | 'chatbot'
   | 'contacts'
   | 'campaigns'
-  | 'automations'
-  | 'templates'
-  | 'channels'
-  | 'reports';
+  | 'whatsapp_api'
+  | 'reports'
+  | 'integrations'
+  | 'settings';
+
+export interface WorkspaceProfile {
+  name: string;
+  phone: string;
+  email: string;
+  brandSubtitle: string;
+}
 
 export interface Agent {
   id: string;
@@ -53,6 +71,10 @@ export interface Contact {
   channelType: ChannelType;
   labelIds: string[];
   notes: string;
+  alamat: string;
+  tanggalLahir: string;
+  perusahaan: string;
+  jabatan: string;
   lastActiveAt: string;
   createdAt: string;
 }
@@ -243,6 +265,8 @@ export interface ChatbotFlow {
   name: string;
   channelIds: string[];
   isActive: boolean;
+  createdBy?: string;
+  updatedAt?: string;
   triggers: ChatbotTrigger[];
   actions: ChatbotAction[];
 }
@@ -310,6 +334,25 @@ export interface ChannelCredentialsMap {
     allowedOrigins: string;
     webhookSecret: string;
     apiKey: string;
+    hasSecret?: boolean;
+  };
+  linkchat?: {
+    enabled: boolean;
+    slug: string;
+    greeting: string;
+    apiKey: string;
+    hasSecret?: boolean;
+  };
+  telegram?: {
+    enabled: boolean;
+    botUsername: string;
+    accessToken: string;
+    hasSecret?: boolean;
+  };
+  gmail?: {
+    enabled: boolean;
+    email: string;
+    appSecret: string;
     hasSecret?: boolean;
   };
 }

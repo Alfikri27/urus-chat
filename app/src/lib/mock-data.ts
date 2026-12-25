@@ -11,7 +11,6 @@ import type {
 // Timestamp acuan statis agar seed state 100% deterministik antara SSR (UTC) dan klien (WIB)
 const SEED_REFERENCE_ISO = '2026-12-25T04:27:00.000Z';
 const SEED_REFERENCE_MS = Date.parse(SEED_REFERENCE_ISO);
-const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 const ID_MONTHS_SHORT = [
   'Jan',
   'Feb',
@@ -27,8 +26,49 @@ const ID_MONTHS_SHORT = [
   'Des',
 ] as const;
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
+const ID_MONTHS_LONG = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+] as const;
+
+const JAKARTA_PARTS_FORMATTER = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Jakarta',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function getJakartaParts(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = JAKARTA_PARTS_FORMATTER.formatToParts(d);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const monthIdx = Math.max(0, Math.min(11, Number(map.month || '1') - 1));
+  return {
+    day: map.day || '01',
+    month: map.month || '01',
+    monthShort: ID_MONTHS_SHORT[monthIdx],
+    monthLong: ID_MONTHS_LONG[monthIdx],
+    year: map.year || '2026',
+    hour: map.hour === '24' ? '00' : map.hour || '00',
+    minute: map.minute || '00',
+  };
 }
 
 function isoHoursAgo(hoursAgo: number): string {
@@ -59,10 +99,39 @@ export function formatRupiah(amount: number): string {
 
 export function formatWibTime(iso: string): string {
   try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '-';
-    const wib = new Date(d.getTime() + WIB_OFFSET_MS);
-    return `${pad2(wib.getUTCHours())}:${pad2(wib.getUTCMinutes())} WIB`;
+    const p = getJakartaParts(iso);
+    if (!p) return '-';
+    return `${p.hour}:${p.minute} WIB`;
+  } catch {
+    return '-';
+  }
+}
+
+export function formatWibHourMin(iso: string): string {
+  try {
+    const p = getJakartaParts(iso);
+    if (!p) return '-';
+    return `${p.hour}:${p.minute}`;
+  } catch {
+    return '-';
+  }
+}
+
+export function formatWibDateSlash(iso: string): string {
+  try {
+    const p = getJakartaParts(iso);
+    if (!p) return '-';
+    return `${p.day}/${p.month}/${p.year}`;
+  } catch {
+    return '-';
+  }
+}
+
+export function formatWibDateLong(iso: string): string {
+  try {
+    const p = getJakartaParts(iso);
+    if (!p) return '-';
+    return `${p.day} ${p.monthLong} ${p.year}`;
   } catch {
     return '-';
   }
@@ -70,14 +139,9 @@ export function formatWibTime(iso: string): string {
 
 export function formatWibDateShort(iso: string): string {
   try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '-';
-    const wib = new Date(d.getTime() + WIB_OFFSET_MS);
-    const day = pad2(wib.getUTCDate());
-    const month = ID_MONTHS_SHORT[wib.getUTCMonth()];
-    const hh = pad2(wib.getUTCHours());
-    const mm = pad2(wib.getUTCMinutes());
-    return `${day} ${month}, ${hh}:${mm} WIB`;
+    const p = getJakartaParts(iso);
+    if (!p) return '-';
+    return `${p.day} ${p.monthShort}, ${p.hour}:${p.minute} WIB`;
   } catch {
     return '-';
   }
@@ -101,15 +165,21 @@ export function channelBadgeMeta(type: ChannelType): {
 } {
   switch (type) {
     case 'whatsapp':
-      return { short: 'WA', label: 'WhatsApp', bg: 'bg-emerald-100', text: 'text-emerald-800' };
+      return { short: 'WA', label: 'WhatsApp', bg: 'bg-[#DCFCE7]', text: 'text-[#15803D]' };
     case 'whatsapp_api':
-      return { short: 'WA API', label: 'WhatsApp API', bg: 'bg-teal-100', text: 'text-teal-800' };
+      return { short: 'WA API', label: 'WhatsApp API', bg: 'bg-emerald-100', text: 'text-emerald-800' };
     case 'instagram':
-      return { short: 'IG', label: 'Instagram DM', bg: 'bg-pink-100', text: 'text-pink-800' };
+      return { short: 'IG', label: 'Instagram DM', bg: 'bg-pink-100', text: 'text-pink-700' };
     case 'facebook':
-      return { short: 'FB', label: 'FB Messenger', bg: 'bg-blue-100', text: 'text-blue-800' };
+      return { short: 'FB', label: 'Messenger', bg: 'bg-blue-100', text: 'text-blue-700' };
     case 'webchat':
-      return { short: 'WEB', label: 'Webchat', bg: 'bg-amber-100', text: 'text-amber-900' };
+      return { short: 'WEB', label: 'Webchat', bg: 'bg-sky-100', text: 'text-sky-700' };
+    case 'linkchat':
+      return { short: 'LINK', label: 'Linkchat', bg: 'bg-green-100', text: 'text-green-800' };
+    case 'telegram':
+      return { short: 'TG', label: 'Telegram', bg: 'bg-cyan-100', text: 'text-cyan-800' };
+    case 'gmail':
+      return { short: 'MAIL', label: 'Gmail', bg: 'bg-red-100', text: 'text-red-700' };
   }
 }
 
@@ -148,7 +218,7 @@ export function filterConversations(
   contacts: Contact[],
   opts: {
     q?: string;
-    tab?: 'all' | 'waiting' | 'assigned' | 'unread' | 'resolved';
+    tab?: 'all' | 'waiting' | 'assigned' | 'unread' | 'unreplied' | 'resolved';
     channelId?: string;
     labelId?: string;
     agentId?: string;
@@ -162,6 +232,10 @@ export function filterConversations(
       if (tab === 'waiting' && !conv.waitingRoom) return false;
       if (tab === 'assigned' && !conv.assignedAgentId) return false;
       if (tab === 'unread' && !(conv.unreadCount > 0)) return false;
+      if (tab === 'unreplied') {
+        const lastPublic = [...conv.messages].reverse().find((m) => !m.isInternal);
+        if (!lastPublic || lastPublic.senderType !== 'customer') return false;
+      }
       if (tab === 'resolved' && conv.status !== 'resolved') return false;
       if (opts.channelId && conv.channelId !== opts.channelId && conv.channelType !== opts.channelId) {
         return false;
@@ -288,13 +362,26 @@ export function computeReportsFromState(
 
 export function buildContactsCsv(contacts: Contact[], labels: Label[]): string {
   const esc = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  const lines = ['Nama,Telepon,Email,Saluran,Label,Catatan'];
+  const lines = ['Nama,Telepon,Email,Saluran,Label,Catatan,Alamat,Tanggal Lahir,Perusahaan,Jabatan'];
   for (const c of contacts) {
     const lbls = c.labelIds
       .map((id) => labels.find((l) => l.id === id)?.name || id)
       .join(';');
     lines.push(
-      [c.name, c.phone, c.email, c.channelType, lbls, c.notes].map((v) => esc(v || '')).join(',')
+      [
+        c.name,
+        c.phone,
+        c.email,
+        c.channelType,
+        lbls,
+        c.notes,
+        c.alamat || '',
+        c.tanggalLahir || '',
+        c.perusahaan || '',
+        c.jabatan || '',
+      ]
+        .map((v) => esc(v || ''))
+        .join(',')
     );
   }
   return lines.join('\r\n');
@@ -338,6 +425,10 @@ export function parseContactsCsv(csvText: string, state: AppDataState): Contact[
       channelType: ch.type,
       labelIds,
       notes: cols[5] || '',
+      alamat: cols[6] || '',
+      tanggalLahir: cols[7] || '',
+      perusahaan: cols[8] || '',
+      jabatan: cols[9] || '',
       lastActiveAt: now,
       createdAt: now,
     });
@@ -415,6 +506,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'whatsapp',
         labelIds: ['lbl-vip', 'lbl-reseller'],
         notes: 'Owner Kafe Indah Bandung, rutin pesan biji kopi Arabika Gayo 25kg/bulan.',
+        alamat: 'Jl. Dago No. 42, Bandung',
+        tanggalLahir: '1992-05-14',
+        perusahaan: 'Kafe Indah Bandung',
+        jabatan: 'Founder & Owner',
         lastActiveAt: isoHoursAgo(0.2),
         createdAt: isoHoursAgo(120),
       },
@@ -427,6 +522,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'whatsapp_api',
         labelIds: ['lbl-payment'],
         notes: 'Order 15 box Hampers Kopi Sidiq Signature untuk klien kantor.',
+        alamat: 'Mega Kuningan, Jakarta Selatan',
+        tanggalLahir: '1990-08-22',
+        perusahaan: 'PT Karya Mandiri Digital',
+        jabatan: 'Operations Manager',
         lastActiveAt: isoHoursAgo(0.5),
         createdAt: isoHoursAgo(96),
       },
@@ -439,6 +538,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'instagram',
         labelIds: ['lbl-promo', 'lbl-followup'],
         notes: 'Tertarik paket custom sleeve hampers untuk event akhir tahun.',
+        alamat: 'Kemang Timur No. 18, Jakarta',
+        tanggalLahir: '1995-11-03',
+        perusahaan: 'Studio Arca Creative',
+        jabatan: 'Brand Director',
         lastActiveAt: isoHoursAgo(1.1),
         createdAt: isoHoursAgo(72),
       },
@@ -451,6 +554,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'whatsapp',
         labelIds: ['lbl-reseller', 'lbl-vip'],
         notes: 'Procurement Hotel Nusantara Jakarta, negosiasi kontrak supply 6 bulan.',
+        alamat: 'Jl. Sudirman Kav. 52, Jakarta',
+        tanggalLahir: '1986-02-19',
+        perusahaan: 'Hotel Nusantara Group',
+        jabatan: 'Head of Procurement',
         lastActiveAt: isoHoursAgo(2.3),
         createdAt: isoHoursAgo(150),
       },
@@ -463,6 +570,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'facebook',
         labelIds: ['lbl-complaint'],
         notes: 'Paket datang dengan 1 kaleng penyok, butuh penggantian cepat.',
+        alamat: 'Jl. Margonda Raya No. 88, Depok',
+        tanggalLahir: '1994-07-09',
+        perusahaan: 'Toko Kue Manis',
+        jabatan: 'Pemilik Usaha',
         lastActiveAt: isoHoursAgo(3.2),
         createdAt: isoHoursAgo(60),
       },
@@ -475,6 +586,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'webchat',
         labelIds: ['lbl-followup'],
         notes: 'Tanya paket langganan kopi pantry kantor 40 karyawan.',
+        alamat: 'BSD Green Office Park, Tangerang',
+        tanggalLahir: '1993-03-27',
+        perusahaan: 'Startupku Teknologi',
+        jabatan: 'People & Workplace Lead',
         lastActiveAt: isoHoursAgo(4.5),
         createdAt: isoHoursAgo(40),
       },
@@ -487,6 +602,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'whatsapp_api',
         labelIds: ['lbl-promo'],
         notes: 'Repeat buyer retail 3x, suka varian Toraja & House Blend.',
+        alamat: 'Bintaro Sektor 9, Tangerang Selatan',
+        tanggalLahir: '1997-12-01',
+        perusahaan: 'Freelance Designer',
+        jabatan: 'UI/UX Designer',
         lastActiveAt: isoHoursAgo(8),
         createdAt: isoHoursAgo(200),
       },
@@ -499,6 +618,10 @@ export function createInitialMockState(): AppDataState {
         channelType: 'whatsapp',
         labelIds: ['lbl-reseller'],
         notes: 'Calon reseller area Surabaya Timur, minta katalog & sampel.',
+        alamat: 'Jl. Dharmahusada No. 110, Surabaya',
+        tanggalLahir: '1991-09-15',
+        perusahaan: 'Kedai Nugroho',
+        jabatan: 'Owner & Roaster',
         lastActiveAt: isoHoursAgo(14),
         createdAt: isoHoursAgo(180),
       },
@@ -1072,6 +1195,8 @@ export function createInitialMockState(): AppDataState {
         name: 'Asisten Katalog & Harga Otomatis',
         channelIds: ['ch-wa-1', 'ch-wa-api', 'ch-ig'],
         isActive: true,
+        createdBy: 'Sidiq Rahman',
+        updatedAt: isoHoursAgo(6),
         triggers: [
           {
             id: 'trg-1',
@@ -1098,6 +1223,8 @@ export function createInitialMockState(): AppDataState {
         name: 'Eskalasi Komplain Prioritas',
         channelIds: ['ch-wa-1', 'ch-fb', 'ch-web'],
         isActive: true,
+        createdBy: 'Nadia Putri',
+        updatedAt: isoHoursAgo(18),
         triggers: [
           {
             id: 'trg-3',
@@ -1118,6 +1245,8 @@ export function createInitialMockState(): AppDataState {
         name: 'AI Copilot Sales B2B 24 Jam',
         channelIds: ['ch-web', 'ch-wa-api'],
         isActive: false,
+        createdBy: 'Bima Pratama',
+        updatedAt: isoHoursAgo(36),
         triggers: [
           {
             id: 'trg-4',
@@ -1293,6 +1422,25 @@ export function createInitialMockState(): AppDataState {
         allowedOrigins: 'https://uruschat.id',
         webhookSecret: '',
         apiKey: '',
+        hasSecret: false,
+      },
+      linkchat: {
+        enabled: false,
+        slug: 'urus-chat-cs',
+        greeting: 'Halo! Silakan chat langsung bersama tim kami.',
+        apiKey: '',
+        hasSecret: false,
+      },
+      telegram: {
+        enabled: true,
+        botUsername: '@uruschat_official_bot',
+        accessToken: '',
+        hasSecret: false,
+      },
+      gmail: {
+        enabled: false,
+        email: 'support@uruschat.id',
+        appSecret: '',
         hasSecret: false,
       },
     },

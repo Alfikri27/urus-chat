@@ -1,11 +1,11 @@
 {
   "name": "Urus Chat",
   "short_name": "Urus Chat",
-  "description": "Platform Omnichannel Chat & Sales CRM bertema Cokelat-Krem Sidiq",
+  "description": "Platform Omnichannel Chat & Sales CRM modern untuk WhatsApp, WhatsApp API, Instagram, Messenger, Telegram, dan Webchat",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FBF8F4",
-  "theme_color": "#3E2723",
+  "background_color": "#FFFFFF",
+  "theme_color": "#16A34A",
   "orientation": "portrait-primary",
   "icons": [
     {
