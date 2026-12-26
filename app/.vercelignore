@@ -4,3 +4,5 @@ node_modules
 .vercel
 .env*
 *.tsbuildinfo
+# Test hanya dijalankan lokal; mcp.test.ts mengimpor ../worker yang berada di luar root deploy.
+src/lib/__tests__
