@@ -1,0 +1,6 @@
+# src/lib/mcp-snapshot.json sengaja TIDAK diabaikan: tidak masuk git, tetapi wajib ikut diunggah.
+node_modules
+.next
+.vercel
+.env*
+*.tsbuildinfo

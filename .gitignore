@@ -23,3 +23,6 @@ agy-parity2-*.log
 run-agy-parity2.ps1
 
 agy-parity2-*
+
+# Snapshot MCP (dibuat saat deploy, tidak masuk git)
+app/src/lib/mcp-snapshot.json
