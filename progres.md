@@ -16,7 +16,7 @@ Lokasi Proyek: `C:\kerja\urus-chat\`
 ## [28 Des 2026 14:46 WIB] Token, biaya Rp0, dan API Gemini gratis — LIVE
 
 - Permintaan bro 12.05–13.26 WIB: setiap panel yang memakai API Gemini menampilkan token terpakai, biaya, status gratis/berbayar, dan info detail yang terus diperbarui.
-- Commit fitur `7094a13`, push ke Alfikri27/urus-chat main. Deploy production Vercel tim sidiq-grup `dpl_GkiTiJWwCdi4ZZYJtwc9VwXAn3W8`, alias https://urus-chat.vercel.app dan https://uruschat.online.
+- Commit fitur `7094a13` dan commit header loopback `3fde56e`, push ke Alfikri27/urus-chat main. Deploy production Vercel tim sidiq-grup `dpl_GkiTiJWwCdi4ZZYJtwc9VwXAn3W8`, alias https://urus-chat.vercel.app dan https://uruschat.online.
 - Worker mencatat usageMetadata asli per fitur (Saran AI Gemini, Chatbot AI, Preview) ke `worker/data/` yang gitignored. Token lama tidak dikarang. Pencatatan mulai 28 Des 2026 14:43 WIB.
 - Tampilan di atas Inbox, Chatbot AI, Pengaturan API Key, dan Agent MCP: token terpakai, biaya sebenarnya Rp0 selama gratis, perkiraan setara tarif berbayar berlabel hanya perkiraan, dan API Gemini: gratis. Info detail memuat model, input/output, per fitur, hari ini/total, tarif, waktu WIB, dan verifikasi 28 Des 2026 Google AI Studio Free tier akun sabaksentrals.
 - Tarif disegarkan dari markdown resmi https://ai.google.dev/gemini-api/docs/pricing.md.txt. Jika gagal atau ragu, harga valid terakhir dipertahankan. Perubahan tarif dicatat.
