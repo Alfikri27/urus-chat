@@ -13,6 +13,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { GeminiUsageStrip } from '@/components/GeminiUsageStrip';
+import { workerRequest } from '@/lib/api-client';
+import { notifyGeminiUsageChanged } from '@/lib/gemini-cost';
 import type {
   AiSettings,
   AppDataState,
@@ -28,6 +31,8 @@ import {
 
 interface AutomationsModuleProps {
   state: AppDataState;
+  workerUrl: string;
+  workerOnline: boolean;
   onConfirm: (req: ConfirmRequest) => void;
   onSaveChatbot: (item: Omit<ChatbotFlow, 'id'>, id?: string) => Promise<void>;
   onDeleteChatbot: (id: string) => Promise<void>;
@@ -36,6 +41,8 @@ interface AutomationsModuleProps {
 
 export function AutomationsModule({
   state,
+  workerUrl,
+  workerOnline,
   onConfirm,
   onSaveChatbot,
   onDeleteChatbot,
@@ -94,17 +101,34 @@ export function AutomationsModule({
     return state.chatbots.filter((b) => b.name.toLowerCase().includes(q));
   }, [state.chatbots, searchQuery]);
 
-  function handleSendPreview(e: React.FormEvent) {
+  async function handleSendPreview(e: React.FormEvent) {
     e.preventDefault();
     const text = previewInput.trim();
     if (!text) return;
-    const reply = generateLocalAiSuggestion('Kak', text, aiDraft.businessName);
+    setPreviewInput('');
     setPreviewMessages((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, sender: 'customer', text, time: 'Baru saja' },
+    ]);
+    let reply = generateLocalAiSuggestion('Kak', text, aiDraft.businessName);
+    if (workerOnline) {
+      try {
+        const res = await workerRequest<{ suggestion: string; source: string }>(
+          workerUrl,
+          '/api/ai/preview',
+          { method: 'POST', body: JSON.stringify({ text }) },
+          12000,
+        );
+        if (res.suggestion) reply = res.suggestion;
+        if (res.source === 'gemini') notifyGeminiUsageChanged();
+      } catch {
+        // fallback lokal jika worker atau Gemini tidak menjawab
+      }
+    }
+    setPreviewMessages((prev) => [
+      ...prev,
       { id: `a-${Date.now() + 1}`, sender: 'ai', text: reply, time: 'Baru saja' },
     ]);
-    setPreviewInput('');
   }
 
   function openNewBotModal() {
@@ -227,6 +251,9 @@ export function AutomationsModule({
       <div className="min-w-0 flex-1 bg-white">
         {subMenu === 'ai' ? (
           <div className="mx-auto max-w-6xl p-5 sm:p-8 lg:p-10">
+            <div className="mb-4">
+              <GeminiUsageStrip testId="gemini-usage-chatbot" workerUrl={workerUrl} requestConfirm={onConfirm} />
+            </div>
             {/* SPLIT HERO + LIVE CHAT PREVIEW (PERSIS sc-03-chatbot.png, 100% URUS AI) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               {/* LEFT: URUS AI BRAND + CONFIGURATION */}

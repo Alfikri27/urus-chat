@@ -3,6 +3,9 @@ secrets/
 .env*
 worker/sessions/
 worker/data/
+worker/gemini-usage.json
+worker/gemini-meta.json
+worker/*.lock
 node_modules/
 app/.next/
 .next/

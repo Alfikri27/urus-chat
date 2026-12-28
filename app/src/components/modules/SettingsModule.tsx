@@ -24,6 +24,7 @@ import {
   Users,
   Workflow,
 } from 'lucide-react';
+import { GeminiUsageStrip } from '@/components/GeminiUsageStrip';
 import type {
   AiSettings,
   AppDataState,
@@ -1155,6 +1156,7 @@ export function SettingsModule({
         {/* 10. API KEY & WORKER */}
         {activeTab === 'api_key' && (
           <div className="mx-auto max-w-4xl space-y-4">
+            <GeminiUsageStrip testId="gemini-usage-api-key" workerUrl={workerUrl} requestConfirm={onConfirm} />
             <div className="rounded-xl border border-[#E5E7EB] bg-white p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1268,6 +1270,7 @@ export function SettingsModule({
         {/* 11. AGENT MCP & URUS AI */}
         {activeTab === 'agent_mcp' && (
           <div className="mx-auto max-w-4xl space-y-4">
+            <GeminiUsageStrip testId="gemini-usage-agent-mcp" workerUrl={workerUrl} requestConfirm={onConfirm} />
             <div className="rounded-xl border border-[#E5E7EB] bg-white p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-4">
                 <div className="flex items-center gap-2.5">

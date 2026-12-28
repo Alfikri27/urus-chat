@@ -34,6 +34,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { GeminiUsageStrip } from '@/components/GeminiUsageStrip';
 import type {
   AppDataState,
   ChannelType,
@@ -55,6 +56,7 @@ import {
 interface InboxModuleProps {
   state: AppDataState;
   workspaceName: string;
+  workerUrl: string;
   selectedConvId: string | null;
   onConfirm: (req: ConfirmRequest) => void;
   onSelectConversation: (convId: string | null) => void;
@@ -201,6 +203,7 @@ function ChannelTinyIcon({ type }: { type: ChannelType }) {
 export function InboxModule({
   state,
   workspaceName,
+  workerUrl,
   selectedConvId,
   onConfirm,
   onSelectConversation,
@@ -442,7 +445,11 @@ export function InboxModule({
   const activeFiltersCount = [filterChannel, filterLabel, filterAgent].filter(Boolean).length;
 
   return (
-    <div className="flex h-full w-full min-w-0 max-w-full overflow-hidden bg-[#F3F4F6]">
+    <div className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden bg-[#F3F4F6]">
+      <div className="shrink-0 border-b border-[#E5E7EB] bg-white px-2 py-2 sm:px-3">
+        <GeminiUsageStrip testId="gemini-usage-inbox" workerUrl={workerUrl} requestConfirm={onConfirm} />
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       {/* KOLOM 1: DAFTAR CHAT (~330px di desktop, penuh di HP saat pane === 'list') */}
       <section
         className={`${
@@ -1744,6 +1751,7 @@ export function InboxModule({
           </div>
         </aside>
       )}
+      </div>
     </div>
   );
 }

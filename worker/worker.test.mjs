@@ -41,6 +41,8 @@ before(async () => {
   const channelsSecretPath = path.join(tmpDir, 'channels.json');
   const dataFile = path.join(tmpDir, 'store.json');
   const sessionsDir = path.join(tmpDir, 'sessions');
+  const usagePath = path.join(tmpDir, 'gemini-usage.json');
+  const metaPath = path.join(tmpDir, 'gemini-meta.json');
 
   fs.writeFileSync(geminiEnvPath, `GEMINI_API_KEY=${FAKE_GEMINI_SECRET}\n`, 'utf8');
 
@@ -73,6 +75,8 @@ before(async () => {
     store,
     aiEngine,
     waOptions: { sessionsDir },
+    usagePath,
+    metaPath,
   });
 
   await new Promise((resolve) => {
@@ -323,4 +327,26 @@ test('11. Masking secret kredensial saluran: token disimpan aman & hanya tampil 
   assert.equal(bootRes.status, 200);
   assert.equal(bootRes.text.includes(FAKE_WA_TOKEN), false);
   assert.equal(bootRes.text.includes(FAKE_GEMINI_SECRET), false);
+});
+
+test('12. Pemakaian Gemini terbaca tanpa secret, status hanya bisa diubah dari localhost', async () => {
+  const usageRes = await api('/api/gemini/usage');
+  assert.equal(usageRes.status, 200);
+  assert.equal(usageRes.json.billing.label, 'API Gemini: gratis');
+  assert.equal(usageRes.json.costIdr, 0);
+  assert.equal(usageRes.text.includes(FAKE_GEMINI_SECRET), false);
+  assert.ok(Array.isArray(usageRes.json.bySource));
+
+  const bad = await api('/api/gemini/billing', {
+    method: 'PUT',
+    body: JSON.stringify({ status: 'gratis' }),
+  });
+  assert.equal(bad.status, 200);
+  assert.equal(bad.json.billing.status, 'gratis');
+
+  const invalid = await api('/api/gemini/billing', {
+    method: 'PUT',
+    body: JSON.stringify({ status: 'menebak' }),
+  });
+  assert.equal(invalid.status, 400);
 });

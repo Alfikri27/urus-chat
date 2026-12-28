@@ -54,17 +54,52 @@ async function callGeminiModel({ apiKey, model, prompt, fetchImpl }) {
       ?.map((part) => part?.text || '')
       .join('')
       .trim();
-    if (!candidateText) {
-      throw new Error('Empty Gemini response');
-    }
-    return candidateText;
+    return { text: candidateText || '', data };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export function createAiEngine({ env, fetchImpl = globalThis.fetch } = {}) {
-  async function generateReplySuggestion({ conversation, contact, messages, aiSettings }) {
+export function createAiEngine({ env, fetchImpl = globalThis.fetch, recordUsage } = {}) {
+  async function generateWithGemini({ prompt, aiSettings, source, fallbackText }) {
+    const primaryModel = aiSettings?.primaryModel || PRIMARY_MODEL;
+    const fallbackModel = aiSettings?.fallbackModel || FALLBACK_MODEL;
+    const apiKey = env?.getGeminiApiKey ? env.getGeminiApiKey() : '';
+    if (!apiKey || aiSettings?.enabled === false || typeof fetchImpl !== 'function') {
+      return {
+        suggestion: fallbackText,
+        modelUsed: 'local-smart-fallback',
+        source: 'fallback',
+      };
+    }
+
+    for (const model of [primaryModel, fallbackModel]) {
+      try {
+        const result = await callGeminiModel({ apiKey, model, prompt, fetchImpl });
+        if (typeof recordUsage === 'function') {
+          recordUsage(result.data, { source, model });
+        }
+        if (!result.text) {
+          throw new Error('Empty Gemini response');
+        }
+        return {
+          suggestion: result.text,
+          modelUsed: model,
+          source: 'gemini',
+        };
+      } catch {
+        // Fallback ke model berikutnya atau fallback lokal tanpa pernah mencetak API key
+      }
+    }
+
+    return {
+      suggestion: fallbackText,
+      modelUsed: 'local-smart-fallback',
+      source: 'fallback',
+    };
+  }
+
+  async function generateReplySuggestion({ conversation, contact, messages, aiSettings, source = 'saran-inbox' }) {
     const recentMessages = (messages || [])
       .filter((m) => !m.isInternal)
       .slice(-8);
@@ -75,22 +110,6 @@ export function createAiEngine({ env, fetchImpl = globalThis.fetch } = {}) {
 
     const businessName = aiSettings?.businessName || 'Urus Chat Sidiq';
     const persona = aiSettings?.persona || 'Asisten CS profesional berbahasa Indonesia yang ramah, ringkas, dan solutif.';
-    const primaryModel = aiSettings?.primaryModel || PRIMARY_MODEL;
-    const fallbackModel = aiSettings?.fallbackModel || FALLBACK_MODEL;
-
-    const apiKey = env?.getGeminiApiKey ? env.getGeminiApiKey() : '';
-    if (!apiKey || aiSettings?.enabled === false || typeof fetchImpl !== 'function') {
-      return {
-        suggestion: buildLocalSmartSuggestion({
-          contactName: contact?.name,
-          lastCustomerText,
-          businessName,
-          persona,
-        }),
-        modelUsed: 'local-smart-fallback',
-        source: 'fallback',
-      };
-    }
 
     const transcript = recentMessages
       .map((m) => `${m.senderType === 'customer' ? 'Pelanggan' : 'Agen'}: ${m.text || '[media/interaktif]'}`)
@@ -107,33 +126,46 @@ export function createAiEngine({ env, fetchImpl = globalThis.fetch } = {}) {
       'Buat SATU draf balasan siap kirim dalam Bahasa Indonesia yang sopan, hangat, singkat (2-4 kalimat), dan langsung menjawab kebutuhan pelanggan tanpa tanda kutip pembuka/penutup.',
     ].join('\n');
 
-    for (const model of [primaryModel, fallbackModel]) {
-      try {
-        const text = await callGeminiModel({ apiKey, model, prompt, fetchImpl });
-        return {
-          suggestion: text,
-          modelUsed: model,
-          source: 'gemini',
-        };
-      } catch {
-        // Fallback ke model berikutnya atau fallback lokal tanpa pernah mencetak API key
-      }
-    }
-
-    return {
-      suggestion: buildLocalSmartSuggestion({
+    return generateWithGemini({
+      prompt,
+      aiSettings,
+      source: source === 'chatbot' || source === 'preview' ? source : 'saran-inbox',
+      fallbackText: buildLocalSmartSuggestion({
         contactName: contact?.name,
         lastCustomerText,
         businessName,
         persona,
       }),
-      modelUsed: 'local-smart-fallback',
-      source: 'fallback',
-    };
+    });
+  }
+
+  async function generatePreviewReply({ text, aiSettings, source = 'preview' }) {
+    const businessName = aiSettings?.businessName || 'Urus Chat Sidiq';
+    const persona = aiSettings?.persona || 'Asisten CS profesional berbahasa Indonesia yang ramah, ringkas, dan solutif.';
+    const customerText = String(text || '').trim();
+    const prompt = [
+      `Kamu adalah Urus AI untuk bisnis "${businessName}".`,
+      `Persona: ${persona}`,
+      `Pesan pelanggan: ${customerText || '(kosong)'}`,
+      '',
+      'Buat SATU balasan siap kirim dalam Bahasa Indonesia yang sopan, hangat, singkat (2-4 kalimat), tanpa tanda kutip pembuka/penutup.',
+    ].join('\n');
+    return generateWithGemini({
+      prompt,
+      aiSettings,
+      source: source === 'chatbot' ? 'chatbot' : 'preview',
+      fallbackText: buildLocalSmartSuggestion({
+        contactName: 'Kak',
+        lastCustomerText: customerText,
+        businessName,
+        persona,
+      }),
+    });
   }
 
   return {
     generateReplySuggestion,
+    generatePreviewReply,
     buildLocalSmartSuggestion,
   };
 }

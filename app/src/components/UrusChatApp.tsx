@@ -54,6 +54,7 @@ import {
   workerRequest,
 } from '@/lib/api-client';
 import { ConfirmModal } from './ConfirmModal';
+import { notifyGeminiUsageChanged } from '@/lib/gemini-cost';
 import { InboxModule } from './modules/InboxModule';
 import { PipelineModule } from './modules/PipelineModule';
 import { ContactsModule } from './modules/ContactsModule';
@@ -348,12 +349,14 @@ export function UrusChatApp() {
   async function handleAiSuggest(convId: string) {
     if (workerOnline) {
       try {
-        return await workerRequest<{ suggestion: string; source: string; modelUsed: string }>(
+        const result = await workerRequest<{ suggestion: string; source: string; modelUsed: string }>(
           workerUrl,
           `/api/conversations/${convId}/ai-suggest`,
           { method: 'POST', body: '{}' },
           12000
         );
+        if (result.source === 'gemini') notifyGeminiUsageChanged();
+        return result;
       } catch {
         // fallback local
       }
@@ -1611,6 +1614,7 @@ export function UrusChatApp() {
             <InboxModule
               state={state}
               workspaceName={workspaceProfile.name}
+              workerUrl={workerUrl}
               onConfirm={setConfirmReq}
               selectedConvId={selectedConvId}
               onSelectConversation={(id) => void handleSelectConversation(id)}
@@ -1640,6 +1644,8 @@ export function UrusChatApp() {
           {activeMenu === 'chatbot' && (
             <AutomationsModule
               state={state}
+              workerUrl={workerUrl}
+              workerOnline={workerOnline}
               onConfirm={setConfirmReq}
               onSaveChatbot={handleSaveChatbot}
               onDeleteChatbot={handleDeleteChatbot}

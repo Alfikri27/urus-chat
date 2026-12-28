@@ -4,6 +4,19 @@ import { defaultEnv } from './env.mjs';
 import { createStore } from './store.mjs';
 import { createAiEngine } from './ai-engine.mjs';
 import { createWaManager } from './wa-manager.mjs';
+import { defaultMetaPath, ensureMeta, setBillingStatus } from './gemini-meta.mjs';
+import { maybeRefreshPricing } from './gemini-pricing.mjs';
+import {
+  defaultUsagePath,
+  ensureUsageStarted,
+  recordGeminiUsage,
+  summarizeGeminiUsage,
+} from './gemini-usage.mjs';
+
+function isLocalOwner(req) {
+  const ip = String(req.socket?.remoteAddress || '');
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -46,8 +59,25 @@ export function createAppServer(options = {}) {
   const port = Number(options.port || process.env.PORT || 3894);
   const env = options.env || defaultEnv;
   const store = options.store || createStore(options.storeOptions);
-  const aiEngine = options.aiEngine || createAiEngine({ env });
+  const usagePath = options.usagePath || defaultUsagePath();
+  const metaPath = options.metaPath || defaultMetaPath();
+  ensureMeta(metaPath);
+  ensureUsageStarted(usagePath);
+  const aiEngine =
+    options.aiEngine ||
+    createAiEngine({
+      env,
+      recordUsage: (response, meta) => recordGeminiUsage(usagePath, response, meta),
+    });
   const waManager = options.waManager || createWaManager(options.waOptions);
+
+  if (options.startJobs) {
+    void maybeRefreshPricing(metaPath);
+    const timer = setInterval(() => {
+      void maybeRefreshPricing(metaPath);
+    }, 6 * 60 * 60 * 1000);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
 
   waManager.syncFromStoreSessions(store.getState().waSessions);
 
@@ -164,6 +194,38 @@ export function createAppServer(options = {}) {
           contact,
           messages: conv.messages,
           aiSettings: s.aiSettings,
+          source: 'saran-inbox',
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (method === 'GET' && pathname === '/api/gemini/usage') {
+        if (options.startJobs) void maybeRefreshPricing(metaPath);
+        const summary = summarizeGeminiUsage(usagePath, Date.now(), metaPath);
+        return sendJson(res, 200, summary);
+      }
+
+      if (method === 'PUT' && pathname === '/api/gemini/billing') {
+        if (!isLocalOwner(req)) {
+          return sendJson(res, 403, { error: 'Hanya pemilik di komputer ini yang boleh mengubah status API Gemini.' });
+        }
+        const body = await readJsonBody(req);
+        try {
+          setBillingStatus(metaPath, body.status);
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message || 'Status tidak valid' });
+        }
+        return sendJson(res, 200, summarizeGeminiUsage(usagePath, Date.now(), metaPath));
+      }
+
+      if (method === 'POST' && (pathname === '/api/ai/preview' || pathname === '/api/ai/chatbot')) {
+        const body = await readJsonBody(req);
+        const text = String(body.text || '').trim();
+        if (!text) return sendJson(res, 400, { error: 'Pesan preview wajib diisi.' });
+        const result = await aiEngine.generatePreviewReply({
+          text,
+          aiSettings: store.getState().aiSettings,
+          source: pathname === '/api/ai/chatbot' ? 'chatbot' : 'preview',
         });
         return sendJson(res, 200, result);
       }
@@ -499,7 +561,7 @@ const isDirectRun =
 
 if (isDirectRun) {
   const port = Number(process.env.PORT || 3894);
-  const { server } = createAppServer({ port });
+  const { server } = createAppServer({ port, startJobs: true });
   server.listen(port, '0.0.0.0', () => {
     console.log(`[Urus Chat Worker] Aktif di http://127.0.0.1:${port}`);
   });
