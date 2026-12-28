@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Globe,
   Instagram,
@@ -100,6 +100,18 @@ export function ChannelsModule({
   // Training Nomor state
   const [trainingActive, setTrainingActive] = useState(false);
   const [trainingDailyLimit, setTrainingDailyLimit] = useState(30);
+
+  // Siapkan QR live: saat modal WhatsApp dibuka, mulai sesi yang belum tersambung dan tampilkan QR.
+  useEffect(() => {
+    if (activeModal !== 'whatsapp' || !workerOnline) return;
+    const target = state.waSessions.find((s) => s.status !== 'connected');
+    if (!target) return;
+    setActiveQrSessionId(target.id);
+    if (target.status === 'disconnected') {
+      void onConnectWaSession(target.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModal, workerOnline]);
 
   const activeQrSession = state.waSessions.find((s) => s.id === activeQrSessionId) || null;
 

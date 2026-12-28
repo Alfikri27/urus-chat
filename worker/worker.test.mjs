@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,6 +48,7 @@ before(async () => {
   fs.writeFileSync(geminiEnvPath, `GEMINI_API_KEY=${FAKE_GEMINI_SECRET}\n`, 'utf8');
 
   const env = createEnvManager({ geminiEnvPath, channelsSecretPath });
+  fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'test-fixture-store.json'), dataFile);
   const store = createStore({ dataFile });
   const aiEngine = createAiEngine({
     env,

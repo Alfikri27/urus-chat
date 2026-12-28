@@ -140,6 +140,22 @@ export function UrusChatApp() {
     void syncWithWorker(saved);
   }, [syncWithWorker]);
 
+  // Poll sesi WhatsApp agar QR Baileys live muncul dan status tersambung terbarui.
+  useEffect(() => {
+    if (!workerOnline) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await workerRequest<{ waSessions: AppDataState['waSessions'] }>(workerUrl, '/api/wa/sessions', { method: 'GET' }, 5000);
+        if (res && Array.isArray(res.waSessions)) {
+          setState((prev) => ({ ...prev, waSessions: res.waSessions }));
+        }
+      } catch {
+        // abaikan gangguan sesaat
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [workerOnline, workerUrl]);
+
   const totalUnread = state.conversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
   const hasDisconnectedWa = state.waSessions.some((s) => s.status !== 'connected');
 

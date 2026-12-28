@@ -559,7 +559,9 @@ export function createAppServer(options = {}) {
 }
 
 const isDirectRun =
-  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+  (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) ||
+  // PM2 menjalankan file lewat ProcessContainerFork, jadi argv[1] bukan server.mjs.
+  process.env.pm_id !== undefined;
 
 if (isDirectRun) {
   const port = Number(process.env.PORT || 3894);

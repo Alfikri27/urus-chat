@@ -5,7 +5,6 @@ import {
   computeBroadcastTargetCount,
   computePipelineKpi,
   computeReportsFromState,
-  createInitialMockState,
   filterConversations,
   formatRupiah,
   formatWibDateShort,
@@ -14,9 +13,10 @@ import {
   maskSecretClient,
   parseContactsCsv,
 } from './mock-data';
+import { createDemoFixtureState } from './__tests__/demo-fixture';
 
 test('1. Seed data Urus Chat menyediakan 8 modul data lengkap & realistis', () => {
-  const state = createInitialMockState();
+  const state = createDemoFixtureState();
   assert.ok(state.conversations.length >= 7);
   assert.ok(state.contacts.length >= 8);
   assert.ok(state.pipelines.length >= 2);
@@ -29,7 +29,7 @@ test('1. Seed data Urus Chat menyediakan 8 modul data lengkap & realistis', () =
 });
 
 test('2. Filter Kotak Masuk bekerja untuk waitingRoom, resolved, saluran, label, dan pencarian', () => {
-  const state = createInitialMockState();
+  const state = createDemoFixtureState();
   const waiting = filterConversations(state.conversations, state.contacts, { tab: 'waiting' });
   assert.ok(waiting.length >= 2);
   assert.ok(waiting.every((c) => c.waitingRoom === true));
@@ -58,7 +58,7 @@ test('3. Saran AI lokal menghasilkan draf kontekstual Bahasa Indonesia', () => {
 });
 
 test('4. Ekspor dan impor CSV kontak menjaga konsistensi kolom dan label', () => {
-  const state = createInitialMockState();
+  const state = createDemoFixtureState();
   const csv = buildContactsCsv(state.contacts, state.labels);
   assert.ok(csv.includes('Ayu Kartika'));
   assert.ok(csv.includes('VIP'));
@@ -75,7 +75,7 @@ test('4. Ekspor dan impor CSV kontak menjaga konsistensi kolom dan label', () =>
 });
 
 test('5. KPI Pipeline menghitung total, open, won, lost, dan estimasi nilai Rupiah dengan tepat', () => {
-  const state = createInitialMockState();
+  const state = createDemoFixtureState();
   const kpi = computePipelineKpi(state.leads, 'pipe-sales');
   assert.equal(kpi.total, 5);
   assert.equal(kpi.won, 1);
@@ -86,7 +86,7 @@ test('5. KPI Pipeline menghitung total, open, won, lost, dan estimasi nilai Rupi
 });
 
 test('6. Kalkulasi target kampanye broadcast mematuhi Include Label & Exclude Label', () => {
-  const state = createInitialMockState();
+  const state = createDemoFixtureState();
   const vipOnly = computeBroadcastTargetCount(state.contacts, ['lbl-vip'], []);
   const allExceptComplaint = computeBroadcastTargetCount(state.contacts, [], ['lbl-complaint']);
   assert.equal(vipOnly, 2);
@@ -101,7 +101,7 @@ test('7. Masking secret klien hanya menampilkan *** + 4 karakter terakhir', () =
 });
 
 test('8. Laporan analitik menghitung KPI, saluran, agen, pipeline, dan insight WA', () => {
-  const state = createInitialMockState();
+  const state = createDemoFixtureState();
   const report = computeReportsFromState(state);
   assert.equal(report.kpi.totalConversations, state.conversations.length);
   assert.ok(report.kpi.incomingMessages > 0);
@@ -113,8 +113,8 @@ test('8. Laporan analitik menghitung KPI, saluran, agen, pipeline, dan insight W
 });
 
 test('9. Seed state dan formatter WIB/Rupiah deterministik untuk mencegah React hydration mismatch (#418)', () => {
-  const s1 = createInitialMockState();
-  const s2 = createInitialMockState();
+  const s1 = createDemoFixtureState();
+  const s2 = createDemoFixtureState();
   assert.deepEqual(s1, s2);
   assert.equal(s1.conversations[0].lastMessageAt, '2026-12-25T04:15:00.000Z');
   assert.equal(formatWibTime('2026-12-25T04:27:00.000Z'), '11:27 WIB');

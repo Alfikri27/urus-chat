@@ -608,7 +608,7 @@ export function InboxModule({
         <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
           {filteredConversations.length === 0 ? (
             <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
-              Tidak ada percakapan yang cocok dengan filter ini.
+              {state.conversations.length === 0 ? 'Belum ada pesan masuk — hubungkan WhatsApp untuk mulai menerima pesan.' : 'Tidak ada percakapan yang cocok dengan filter ini.'}
             </div>
           ) : (
             filteredConversations.map((conv) => {
