@@ -96,6 +96,16 @@ after(async () => {
 });
 
 test('1. GET /health mengembalikan status sehat dan tidak pernah membocorkan GEMINI_API_KEY', async () => {
+  const preflight = await fetch(`${baseUrl}/api/gemini/usage`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://urus-chat.vercel.app',
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Private-Network': 'true',
+    },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
   const res = await api('/health');
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);

@@ -17,3 +17,12 @@
 - `ConfirmModal` wajib sebelum setiap aksi hapus, edit/simpan, kirim broadcast, dan putus koneksi.
 - Kunci API & sesi WA hanya di `secrets/` dan `worker/sessions/` (gitignored, masked di API, tidak pernah dicetak).
 - Deploy Live: `https://urus-chat.vercel.app` (Vercel tim `sidiq-grup`) · Repo: `https://github.com/Alfikri27/urus-chat`.
+
+## [28 Des 2026 14:46 WIB] Pemakaian API Gemini
+
+- Di bagian atas Inbox (Saran AI Gemini), Chatbot AI, Pengaturan API Key, dan Agent MCP tampil token terpakai, biaya sebenarnya Rp0 selama gratis, perkiraan setara tarif berbayar berlabel hanya perkiraan, dan **API Gemini: gratis**.
+- Tombol Info detail: model, token input/output/thinking/cache, pemakaian per fitur, hari ini dan total, tarif, waktu WIB, verifikasi 28 Des 2026 Google AI Studio Free tier akun sabaksentrals, serta perubahan tarif bila ada.
+- Angka berasal dari usageMetadata worker, disimpan di `worker/data/gemini-usage.json` dan `worker/data/gemini-meta.json` (gitignored, tahan restart). Endpoint baca `GET /api/gemini/usage` tidak membocorkan kunci.
+- Ubah status hanya dari localhost lewat ConfirmModal. Tanpa itu worker menjawab 403. Status tidak ditebak dari respons generate.
+- Commit `7094a13`, deploy `dpl_GkiTiJWwCdi4ZZYJtwc9VwXAn3W8`. Worker 3894 health 200. Playwright 360/390/1280 lulus, status tetap gratis.
+- Keterbatasan: browser Chrome meminta izin akses jaringan lokal sebelum halaman production boleh membaca worker di komputer ini. Chatbot Builder dan teks yang hanya menyebut Gemini tidak menampilkan strip. Balasan otomatis WA belum memanggil Gemini.
