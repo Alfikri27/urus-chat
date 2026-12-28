@@ -24,3 +24,12 @@ Lokasi Proyek: `C:\kerja\urus-chat\`
 - Worker 3894 di-restart saat sesi WA terputus, health 200. Header loopback ditambah agar halaman production boleh membaca worker setelah izin jaringan lokal browser.
 - Tes worker 19/19, app 19/19, typecheck, dan build lulus. Playwright production 360/390/1280: label terlihat, overflow 0, refresh tetap menampilkan angka. Contoh 14:46 WIB: 169 token, biaya Rp0, perkiraan Rp3,31.
 - Layar yang hanya menyebut Gemini tanpa memanggil API: deskripsi meta layout, label aksi mock otomasi, dan Chatbot Builder. Balasan otomatis WhatsApp belum memanggil Gemini dan tidak diubah.
+
+## [28 Des 2026 21:50 WIB] AC-181 Urus Chat live 100% data real + worker VPS 24 jam
+
+- Semua data demo (Ayu Kartika, Dimas Setiawan, Clara Wijaya, Hendra Gunawan, Siti Nurhaliza, Reza Mahendra, Putri Wulandari, Fajar Nugroho, agen/channel/lead/kampanye contoh) dihapus dari app/src/lib/mock-data.ts, worker/store.mjs, dan worker/data/store.json. UI awal kini state bersih; saat belum ada chat tampil "Belum ada pesan masuk — hubungkan WhatsApp untuk mulai menerima pesan." Fixture demo lama hanya untuk unit test (app/src/lib/demo-fixture.ts, worker/test-fixture-store.json). ConfirmModal tetap dipakai untuk aksi hapus/simpan.
+- Worker Urus Chat dipasang di VPS Biznet Gio /opt/urus-chat-worker, PM2 urus-chat-worker port 3894, pm2 save. Perbaikan: server.mjs kini ikut listen saat dijalankan PM2 (pm_id). gemini.env disimpan di /opt/urus-chat-worker/secrets (chmod 600), /opt/secrets -> symlink.
+- Caddy :80 menambah handle_path /uc-worker/* -> 127.0.0.1:3894 (backup Caddyfile.bak-ac181-*). HTTPS publik lewat proxy same-origin Vercel https://uruschat.online/uc-worker/* -> http://103.103.20.184/uc-worker/*. Health 200, CORS OK.
+- Produksi memakai https://uruschat.online/uc-worker (worker loopback tersimpan diabaikan di host produksi). Polling sesi WA 2,5 detik; modal WhatsApp otomatis memulai sesi sehingga QR live muncul.
+- Commit eecb456 dan 11e4ca4, push Alfikri27/urus-chat main. Deploy produksi Vercel sidiq-grup dpl_G6AeRXDJ7NeXMsoupMWwwA2SfcbN alias https://uruschat.online.
+- Uji: tsc 0 error, worker 19/19, app 19/19, build lulus. Playwright live 360/390/1280: 0 data demo, overflow 0, 0 page error, strip Gemini terbaca (Token terpakai, API Gemini: gratis), QR WhatsApp live (data:image/png) muncul setelah Hubungkan Sekarang -> WhatsApp.
