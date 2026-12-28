@@ -13,7 +13,7 @@ import {
   maskSecretClient,
   parseContactsCsv,
 } from './mock-data';
-import { createDemoFixtureState } from './__tests__/demo-fixture';
+import { createDemoFixtureState } from './demo-fixture';
 
 test('1. Seed data Urus Chat menyediakan 8 modul data lengkap & realistis', () => {
   const state = createDemoFixtureState();

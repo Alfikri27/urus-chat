@@ -1,5 +1,5 @@
 // Fixture data demo lama HANYA untuk unit test. Tidak dipakai UI dan tidak ikut deploy.
-import type { AppDataState } from '../types';
+import type { AppDataState } from './types';
 
 const SEED_REFERENCE_ISO = '2026-12-25T04:27:00.000Z';
 const SEED_REFERENCE_MS = Date.parse(SEED_REFERENCE_ISO);
