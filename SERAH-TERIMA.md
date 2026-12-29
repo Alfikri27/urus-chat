@@ -35,3 +35,22 @@
 - Produksi memakai https://uruschat.online/uc-worker (worker loopback tersimpan diabaikan di host produksi). Polling sesi WA 2,5 detik; modal WhatsApp otomatis memulai sesi sehingga QR live muncul.
 - Commit eecb456 dan 11e4ca4, push Alfikri27/urus-chat main. Deploy produksi Vercel sidiq-grup dpl_G6AeRXDJ7NeXMsoupMWwwA2SfcbN alias https://uruschat.online.
 - Uji: tsc 0 error, worker 19/19, app 19/19, build lulus. Playwright live 360/390/1280: 0 data demo, overflow 0, 0 page error, strip Gemini terbaca (Token terpakai, API Gemini: gratis), QR WhatsApp live (data:image/png) muncul setelah Hubungkan Sekarang -> WhatsApp.
+
+
+## [29 Des 2026 08:45 WIB] AC-201 Perbaikan koneksi WhatsApp Urus Chat
+- Akar masalah: worker Baileys 3894 tidak menyambung ulang setelah koneksi ditutup. Setelah QR dipindai, WhatsApp menutup koneksi dengan kode 515 (restartRequired) yang wajib disambung ulang, sehingga status tidak pernah jadi Terhubung. Sesi juga tidak dipulihkan saat worker start. Pesan masuk tidak diteruskan ke store (onIncomingMessage tidak dipasang), dan balasan dari UI hanya disimpan, tidak dikirim lewat Baileys. UI tidak menampilkan info akun terhubung.
+- Perbaikan (Grok Build CLI): auto-reconnect backoff + jitter, 515 sambung ulang ~1 detik, 401/500 minta scan ulang tanpa hapus sesi (arsip rename), 440 jeda panjang, restore sesi saat start, startSession idempoten, watchdog, info akun (nomor, nama profil, foto, tersambung sejak, online, port), pesan masuk disimpan jadi percakapan, balasan dikirim via antrean Baileys (jeda acak, composing, retry 2/5/10 detik, tandai dibaca), polling percakapan 3 detik.
+- Batas paket tiruan dihapus: Limit Integrasi x/10, tombol Beli Tambahan Kuota Channel, Kuota 10 Channel + Perpanjang Paket + riwayat tagihan palsu, label paket Urus Chat Pro, Messaging Limit Tier. Batas Pesan Harian Warm-Up dipertahankan.
+- Commit 03c83b1 push Alfikri27/urus-chat main. Deploy VPS: backup /home/ubuntu/backups-ac201/*-20261229-083621.tgz, build VPS lulus, PM2 urus-chat-worker dan urus-chat-web di-restart. https://uruschat.online 200.
+- Sesi lama wa-cs-utama ditolak WhatsApp (loggedOut) saat dipulihkan; diarsipkan ke sessions/wa-cs-utama.archived-1798508296035 (tidak dihapus). QR baru siap, menunggu bro scan.
+- Semua bagian Urus Chat sudah di VPS (web 3912 + worker 3894, tanpa cron). Sisa: /api/mcp membaca snapshot statis (generatedAt 28 Des 21:43 WIB). Project Vercel urus-chat masih ada dan tidak dihapus.
+- Desain Figma info akun: https://www.figma.com/design/rfrXpyqEjj9lKhgZPryjqn
+
+## [29-12-2026 08:55 WIB] AC-201 Desain header akun WhatsApp Urus Chat
+- Desain Figma header akun WA (terhubung, terputus, beberapa perangkat; 360/390/1280): https://www.figma.com/design/rfrXpyqEjj9lKhgZPryjqn?node-id=3-2 . Implementasi header, sinkronisasi riwayat, dan data live kartu token/MCP dimulai lewat Grok Build CLI.
+## [29-12-2026 09:41 WIB] AC-201 Deploy riwayat WhatsApp, banner akun, dan data live Urus Chat
+- Commit 7c3b584 (Alfikri27), coding lewat Grok Build CLI. Deploy ke /opt/urus-chat-worker dan /opt/urus-chat-web; next.config.ts produksi tetap memakai proxy 127.0.0.1:3894. Build lulus.
+- Backup: /home/ubuntu/backups-ac201/*-history-20261229-091949.tgz, urus-chat-worker-data-session-20261229-092243.tgz, urus-chat-worker-history2-20261229-093124.tgz, urus-chat-worker-history3-20261229-093924.tgz.
+- Hanya PM2 urus-chat-worker dan urus-chat-web di-restart. WhatsApp tetap Terhubung sejak 29 Des 08:50 WIB; tidak logout/scan ulang.
+- Handler riwayat, banner akun WA di semua halaman, polling 2,5 detik, kartu token live, dan /api/mcp live aktif. Cek live 360/390/1280 tanpa overflow.
+- Sisa masalah: 0 percakapan dan 0 kontak. App-state tidak mengembalikan data; dua permintaan riwayat penuh ke HP sendiri gagal (terakhir bad-request). Kemungkinan perlu scan ulang dengan persetujuan pengguna untuk menarik riwayat lama. Belum ada pesan masuk alami untuk verifikasi pasif; tidak ada pesan tes dikirim.
