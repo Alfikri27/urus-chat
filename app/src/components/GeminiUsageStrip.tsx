@@ -26,15 +26,18 @@ export function GeminiUsageStrip({
   testId,
   workerUrl,
   requestConfirm,
+  compact = false,
 }: {
   testId: string;
   workerUrl: string;
   requestConfirm?: (c: ConfirmRequest) => void;
+  compact?: boolean;
 }) {
   const [usage, setUsage] = useState<GeminiUsage | null>(null);
   const [failed, setFailed] = useState(false);
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -96,6 +99,69 @@ export function GeminiUsageStrip({
   const status = usage?.billing?.status;
   const billed = usage ? actualCostIdr(usage) : 0;
   const estimate = usage ? usage.estimateCostIdr ?? usage.costIdr : 0;
+
+  if (compact) {
+    return (
+      <div
+        className="w-full min-w-0 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-1"
+        data-testid={testId}
+      >
+        <button
+          type="button"
+          onClick={() => setCompactOpen((v) => !v)}
+          aria-expanded={compactOpen}
+          data-testid={`${testId}-compact-toggle`}
+          className="flex w-full min-w-0 items-center justify-between gap-2 text-left"
+        >
+          <span className="truncate text-[11px] font-semibold text-[#14532D]">
+            {!usage
+              ? failed
+                ? 'Token Gemini tidak dapat diperbarui'
+                : 'Memuat token Gemini...'
+              : `Token terpakai ${formatCount(usage.tokens.total)} · ${usage.billing?.label || billingStatusLabel(status)}`}
+          </span>
+          <span className="shrink-0 text-[10px] font-semibold text-[#166534]">{compactOpen ? 'Tutup' : 'Detail'}</span>
+        </button>
+        {compactOpen && usage && (
+          <div className="mt-1 space-y-0.5" data-testid={`${testId}-compact-detail`}>
+            <p className="break-words text-[11px] leading-snug text-[#166534]">
+              Biaya {formatIdr(billed)}
+              {status === 'gratis' ? ' · sebenarnya' : ''}
+              {` · hari ini ${formatCount(usage.today.tokens.total)} token`}
+            </p>
+            <p className="break-words text-[11px] leading-snug text-[#166534]">
+              {failed
+                ? 'Data tidak dapat diperbarui'
+                : checkedAt
+                  ? `Diperbarui ${formatSince(checkedAt)}`
+                  : 'Pencatatan sudah dimulai'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={open}
+              data-testid={`${testId}-detail-toggle`}
+              className="text-[11px] font-semibold text-[#166534] underline"
+            >
+              {open ? 'Sembunyikan rincian' : 'Info detail'}
+            </button>
+            {open && (
+              <div className="mt-1 space-y-1" data-testid={`${testId}-detail`}>
+                <p className="break-words text-[11px] leading-snug text-[#166534]">
+                  Token input {formatCount(usage.tokens.prompt)} · output {formatCount(usage.tokens.candidates + usage.tokens.thoughts)}
+                </p>
+                {usage.bySource.map((row) => (
+                  <p key={row.source} className="break-words text-[11px] leading-snug text-[#166534]">
+                    {row.label}: {formatCount(row.tokens.total)} token
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

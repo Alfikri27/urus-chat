@@ -455,8 +455,18 @@ export function InboxModule({
 
   return (
     <div className="flex h-full w-full min-w-0 max-w-full flex-col overflow-hidden bg-[#F3F4F6]">
-      <div className="shrink-0 border-b border-[#E5E7EB] bg-white px-2 py-2 sm:px-3">
-        <GeminiUsageStrip testId="gemini-usage-inbox" workerUrl={workerUrl} requestConfirm={onConfirm} />
+      <div
+        className={`shrink-0 border-b border-[#E5E7EB] bg-white px-2 py-1.5 sm:px-3 ${
+          mobilePane !== 'list' ? 'hidden lg:block' : ''
+        }`}
+        data-testid="inbox-token-strip"
+      >
+        <GeminiUsageStrip
+          testId="gemini-usage-inbox"
+          workerUrl={workerUrl}
+          requestConfirm={onConfirm}
+          compact
+        />
       </div>
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       {/* KOLOM 1: DAFTAR CHAT (~330px di desktop, penuh di HP saat pane === 'list') */}
@@ -639,6 +649,7 @@ export function InboxModule({
                 <button
                   key={conv.id}
                   type="button"
+                  data-testid={`inbox-conv-${conv.id}`}
                   onClick={() => openChat(conv.id)}
                   className={`flex w-full items-start gap-3 px-3 py-3 text-left transition-colors ${
                     isSelected ? 'bg-[#F3F4F6]' : 'bg-white hover:bg-[#F9FAFB]'
@@ -708,9 +719,10 @@ export function InboxModule({
 
       {/* KOLOM 2: AREA TENGAH — WELCOME ONBOARDING (01-chat-empty.png) ATAU RUANG CHAT AKTIF (02-chat-active.png) */}
       <section
+        data-testid="inbox-chat-pane"
         className={`${
           mobilePane === 'chat' ? 'flex' : 'hidden lg:flex'
-        } min-w-0 flex-1 flex-col overflow-hidden`}
+        } min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
       >
         {!selectedConv ? (
           /* LAYAR ONBOARDING PERSIS 01-chat-empty.png */
@@ -924,7 +936,10 @@ export function InboxModule({
               <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setMobilePane('list')}
+                  onClick={() => {
+                    setMobilePane('list');
+                    onSelectConversation(null);
+                  }}
                   aria-label="Kembali ke daftar chat"
                   className="flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F3F4F6]"
                 >
@@ -1047,7 +1062,10 @@ export function InboxModule({
             )}
 
             {/* Chat Canvas (#ECEFF1 persis SocialChat) */}
-            <div className="flex-1 overflow-y-auto bg-[#ECEFF1] px-3 sm:px-5 py-4 space-y-4">
+            <div
+              data-testid="inbox-message-scroll"
+              className="min-h-0 flex-1 overflow-y-auto bg-[#ECEFF1] px-3 sm:px-5 py-4 space-y-4"
+            >
               {groupedMessages.map((group) => (
                 <div key={group.dateLabel} className="space-y-2.5">
                   {/* Date Separator Pill */}
@@ -1191,7 +1209,8 @@ export function InboxModule({
 
             {/* Bottom Composer (putih, persis SocialChat) */}
             <div
-              className={`relative shrink-0 border-t border-[#E5E7EB] px-3 py-2.5 ${
+              data-testid="inbox-composer"
+              className={`relative shrink-0 border-t border-[#E5E7EB] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] ${
                 isInternalMode ? 'bg-[#FEFCE8]' : 'bg-white'
               }`}
             >

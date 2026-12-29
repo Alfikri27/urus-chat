@@ -6,7 +6,7 @@
   "main": "server.mjs",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test worker.test.mjs wa-manager.test.mjs history-sync.test.mjs gemini-usage.test.mjs gemini-pricing.test.mjs"
+    "test": "node --test worker.test.mjs wa-manager.test.mjs history-sync.test.mjs gemini-usage.test.mjs gemini-pricing.test.mjs process-lock.test.mjs"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.16",

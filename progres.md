@@ -52,3 +52,12 @@ Lokasi Proyek: `C:\kerja\urus-chat\`
 - Hanya PM2 urus-chat-worker dan urus-chat-web di-restart. WhatsApp tetap Terhubung sejak 29 Des 08:50 WIB; tidak logout/scan ulang.
 - Handler riwayat, banner akun WA di semua halaman, polling 2,5 detik, kartu token live, dan /api/mcp live aktif. Cek live 360/390/1280 tanpa overflow.
 - Sisa masalah: 0 percakapan dan 0 kontak. App-state tidak mengembalikan data; dua permintaan riwayat penuh ke HP sendiri gagal (terakhir bad-request). Kemungkinan perlu scan ulang dengan persetujuan pengguna untuk menarik riwayat lama. Belum ada pesan masuk alami untuk verifikasi pasif; tidak ada pesan tes dikirim.
+## [29-12-2026 14:16 WIB] AC-201 Diagnosis WhatsApp Urus Chat terputus
+- Worker VPS berjalan tanpa restart sejak 09:39 WIB. Sesi lama diarsipkan 14:13:36 WIB saat menghubungkan ulang; kondisi arsip ini hanya terjadi setelah 401 loggedOut atau 500 badSession. Jam dan kode putus awal tidak tercatat karena log koneksi belum disimpan. QR baru sudah aktif. Perbaikan koneksi dan UI chat mobile dimulai lewat Grok Build CLI.
+## [29-12-2026 14:42 WIB] AC-201 Deploy perbaikan koneksi dan layar chat mobile Urus Chat
+- WhatsApp CS +6285151126578 sudah terputus sebelum laporan 14:13 WIB. Sesi lama berakhir karena 401 loggedOut atau 500 badSession, dan diarsipkan saat menghubungkan ulang pada 14:13:36 WIB. Jam dan kode awal tidak tercatat oleh worker lama. Worker VPS berjalan tanpa crash/restart sejak 09:39 WIB.
+- Coding lewat Grok Build CLI. Reconnect otomatis dengan backoff, lock satu worker per folder sesi, watchdog setelah restart, serta alasan dan waktu putus tersimpan dan tampil di kartu.
+- Chat mobile 360/390px memenuhi layar; kartu besar diganti strip "Terputus · Sambungkan". Kartu token di daftar Pesan menjadi satu baris yang bisa dibuka.
+- Deploy ke https://uruschat.online setelah backup /home/ubuntu/backups-ac201/*-disconnect-20261229-143542.tgz. Hanya urus-chat-worker dan urus-chat-web di-restart.
+- Tes: worker 56/56, app 19/19, typecheck dan build lulus. Playwright live 360/390/1280 tanpa overflow dan tanpa error; strip membuka QR.
+- WhatsApp masih menunggu pengguna scan QR baru di https://uruschat.online. Tidak ada pesan WhatsApp yang dikirim.

@@ -59,6 +59,9 @@ export interface WaSession {
   status: 'disconnected' | 'connecting' | 'qr' | 'connected';
   qrDataUrl?: string | null;
   lastError?: string | null;
+  lastDisconnectAt?: string | null;
+  lastDisconnectCode?: number | null;
+  needsRescan?: boolean;
   updatedAt: string;
   profileName?: string;
   profilePicUrl?: string | null;

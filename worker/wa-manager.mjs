@@ -66,6 +66,43 @@ function describeSafeError(err) {
   };
 }
 
+export function parseDisconnectCode(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const code = Number(value);
+  return Number.isFinite(code) ? code : null;
+}
+
+export function describeDisconnectReason(statusCode, { needsRescan = false, qrExpired = false, startFailed = false } = {}) {
+  if (qrExpired) return 'Kode QR kedaluwarsa. Buka QR baru untuk menyambungkan.';
+  if (startFailed) return 'Gagal memulai koneksi WhatsApp. Mencoba lagi...';
+  const code = parseDisconnectCode(statusCode);
+  if (needsRescan && code === 401) return 'Perangkat logout dari WhatsApp. Silakan scan QR ulang.';
+  if (needsRescan && code === 500) return 'Sesi WhatsApp rusak. Silakan scan QR ulang.';
+  if (needsRescan) return 'Sesi WhatsApp perlu dipindai ulang. Silakan scan QR.';
+  switch (code) {
+    case 401:
+      return 'Perangkat logout dari WhatsApp. Silakan scan QR ulang.';
+    case 403:
+      return 'WhatsApp menolak koneksi. Periksa akun lalu coba lagi.';
+    case 408:
+      return 'Koneksi WhatsApp habis waktu. Menyambung ulang...';
+    case 411:
+      return 'Akun belum memakai WhatsApp multi-perangkat.';
+    case 428:
+      return 'Koneksi WhatsApp terputus. Menyambung ulang...';
+    case 440:
+      return 'Sesi dipakai di koneksi lain. Menunggu sebelum menyambung ulang.';
+    case 500:
+      return 'Sesi WhatsApp bermasalah. Mencoba menyambung ulang...';
+    case 503:
+      return 'Layanan WhatsApp sedang tidak tersedia. Menyambung ulang...';
+    case 515:
+      return 'WhatsApp meminta sambungan ulang.';
+    default:
+      return 'Koneksi WhatsApp terputus. Menyambung ulang...';
+  }
+}
+
 function readFullHistoryAttempt(persisted, syncStatus) {
   return {
     version: Number(persisted?.fullHistoryRequestVersion || syncStatus?.fullHistoryRequestVersion || 0),
@@ -155,23 +192,6 @@ export function shouldIgnoreIncomingMessage(msg) {
   return false;
 }
 
-function publicSessionView(entry) {
-  return {
-    id: entry.id,
-    name: entry.name,
-    phone: entry.phone || '',
-    status: entry.status || 'disconnected',
-    qrDataUrl: entry.qrDataUrl || null,
-    lastError: entry.lastError || null,
-    updatedAt: entry.updatedAt,
-    profileName: entry.profileName || '',
-    profilePicUrl: entry.profilePicUrl || null,
-    connectedSince: entry.connectedSince || null,
-    online: Boolean(entry.online),
-    workerPort: entry.workerPort || WORKER_PORT,
-  };
-}
-
 export function createWaManager(options = {}) {
   const sessionsDir = options.sessionsDir || DEFAULT_SESSIONS_DIR;
   const workerPort = Number(options.workerPort || WORKER_PORT);
@@ -192,6 +212,7 @@ export function createWaManager(options = {}) {
     watchdogIntervalMs: 20000,
     watchdogStaleMs: 120000,
     idleUnavailableMs: 45000,
+    badSessionRetryLimit: 3,
     historyRecoverDelayMs: 2500,
     historyStableDelayMs: 3000,
     historyChatGapMs: 1600,
@@ -204,6 +225,18 @@ export function createWaManager(options = {}) {
   function logCounts(event, fields) {
     const parts = Object.entries(fields).map(([key, value]) => `${key}=${String(value).replace(/\s+/g, '_')}`);
     console.log(`[urus-chat] ${event} ${parts.join(' ')}`);
+  }
+
+  function logConnection(id, event, fields = {}) {
+    const safe = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined || value === null || value === '') continue;
+      const text = String(value).replace(/\s+/g, '_');
+      if (/qr|secret|token|password|creds/i.test(key)) continue;
+      safe[key] = text.slice(0, 180);
+    }
+    const parts = Object.entries(safe).map(([key, value]) => `${key}=${value}`);
+    console.log(`[urus-chat] ${new Date().toISOString()} connection session=${id} event=${event} ${parts.join(' ')}`.trim());
   }
 
   function selectHistoryFetchTargets(chats, { onlyEmpty = false } = {}) {
@@ -231,6 +264,7 @@ export function createWaManager(options = {}) {
   const reconnectTimers = new Map();
   let watchdogTimer = null;
   let baileysModule = null;
+  let shuttingDown = false;
 
   function randBetween(min, max) {
     if (max <= min) return min;
@@ -243,19 +277,62 @@ export function createWaManager(options = {}) {
         stoppedManually: false,
         needsRescan: false,
         reconnectAttempt: 0,
+        badSessionAttempts: 0,
         lastActivityAt: Date.now(),
         lastSendAt: 0,
         presenceUnavailable: false,
         handlers: {},
         sessionRef: { id },
         opening: false,
+        awaitingQr: false,
+        hydrated: false,
       });
     }
-    return sessionMeta.get(id);
+    const meta = sessionMeta.get(id);
+    if (!meta.hydrated) {
+      const sidecar = readSidecar(id);
+      meta.stoppedManually = Boolean(sidecar.stoppedManually);
+      meta.needsRescan = Boolean(sidecar.needsRescan);
+      meta.badSessionAttempts = Number(sidecar.badSessionAttempts || 0);
+      meta.awaitingQr = Boolean(sidecar.awaitingQr);
+      meta.hydrated = true;
+    }
+    return meta;
   }
 
   function metaPathFor(id) {
     return path.join(sessionsDir, id, 'urus-meta.json');
+  }
+
+  function sidecarPathFor(id) {
+    return path.join(sessionsDir, `${id}.urus-state.json`);
+  }
+
+  function readSidecar(id) {
+    try {
+      const raw = fs.readFileSync(sidecarPathFor(id), 'utf8');
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeSidecar(id, patch) {
+    try {
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      const next = { ...readSidecar(id), ...patch, updatedAt: new Date().toISOString() };
+      const tmp = `${sidecarPathFor(id)}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+      try {
+        fs.renameSync(tmp, sidecarPathFor(id));
+      } catch {
+        fs.rmSync(sidecarPathFor(id), { force: true });
+        fs.renameSync(tmp, sidecarPathFor(id));
+      }
+    } catch {
+      // sidecar pelengkap; jangan gagalkan sesi
+    }
   }
 
   function readPersistedMeta(id) {
@@ -289,27 +366,196 @@ export function createWaManager(options = {}) {
     const archived = `${authPath}.archived-${Date.now()}`;
     try {
       fs.renameSync(authPath, archived);
+      logConnection(id, 'archive', { kept: 1 });
       return archived;
     } catch {
       return null;
     }
   }
 
+  function persistAccountSnapshot(id, entry) {
+    if (!entry) return;
+    writeSidecar(id, {
+      phone: entry.phone || '',
+      profileName: entry.profileName || '',
+      profilePicUrl: entry.profilePicUrl || null,
+      connectedSince: entry.connectedSince || null,
+    });
+    writePersistedMeta(id, {
+      phone: entry.phone,
+      profileName: entry.profileName,
+      profilePicUrl: entry.profilePicUrl,
+      connectedSince: entry.connectedSince,
+    });
+  }
+
+  function recordDisconnect(id, { statusCode = null, reason, needsRescan = false, event = 'close' } = {}) {
+    const entry = runtimeState.get(id);
+    const meta = ensureMeta(id);
+    const at = new Date().toISOString();
+    const code = parseDisconnectCode(statusCode);
+    const text = reason || describeDisconnectReason(code, { needsRescan });
+    if (entry) {
+      entry.lastError = text;
+      entry.lastDisconnectAt = at;
+      entry.lastDisconnectCode = code;
+      entry.needsRescan = Boolean(needsRescan);
+    }
+    meta.needsRescan = Boolean(needsRescan);
+    writeSidecar(id, {
+      stoppedManually: Boolean(meta.stoppedManually),
+      needsRescan: Boolean(needsRescan),
+      badSessionAttempts: meta.badSessionAttempts || 0,
+      lastError: text,
+      lastDisconnect: {
+        at,
+        statusCode: code,
+        reason: text,
+        needsRescan: Boolean(needsRescan),
+      },
+      phone: entry?.phone || '',
+      profileName: entry?.profileName || '',
+      profilePicUrl: entry?.profilePicUrl || null,
+      connectedSince: entry?.connectedSince || null,
+    });
+    logConnection(id, event, {
+      code: code === null ? 'none' : code,
+      needsRescan: needsRescan ? 1 : 0,
+      reason: text,
+    });
+  }
+
+  function hasRecordedLastDisconnect(id) {
+    const entry = runtimeState.get(id);
+    if (entry?.lastDisconnectAt) return true;
+    const last = readSidecar(id).lastDisconnect;
+    return Boolean(last && typeof last === 'object' && (last.at || last.reason));
+  }
+
+  function readLastDisconnectRecord(id) {
+    const sidecar = readSidecar(id);
+    const last = sidecar.lastDisconnect && typeof sidecar.lastDisconnect === 'object' ? sidecar.lastDisconnect : {};
+    return {
+      sidecar,
+      last,
+      reason: last.reason || sidecar.lastError || null,
+      at: last.at || null,
+      statusCode: parseDisconnectCode(last.statusCode),
+      needsRescan: Boolean(sidecar.needsRescan) || Boolean(last.needsRescan),
+    };
+  }
+
+  function preserveLastDisconnect(id, entry) {
+    if (!entry || entry.status === 'connected') return;
+    const recorded = readLastDisconnectRecord(id);
+    if (!entry.lastError) entry.lastError = recorded.reason;
+    if (!entry.lastDisconnectAt) entry.lastDisconnectAt = recorded.at;
+    if (entry.lastDisconnectCode == null) entry.lastDisconnectCode = recorded.statusCode;
+  }
+
+  function publicSessionView(entry) {
+    const status = entry.status || 'disconnected';
+    const connected = status === 'connected';
+    let lastError = entry.lastError || null;
+    let lastDisconnectAt = entry.lastDisconnectAt || null;
+    let lastDisconnectCode = parseDisconnectCode(entry.lastDisconnectCode);
+    let needsRescan = Boolean(entry.needsRescan);
+
+    if (!connected && entry.id) {
+      const recorded = readLastDisconnectRecord(entry.id);
+      lastError = lastError || recorded.reason;
+      lastDisconnectAt = lastDisconnectAt || recorded.at;
+      if (lastDisconnectCode == null) lastDisconnectCode = recorded.statusCode;
+      needsRescan = needsRescan || recorded.needsRescan;
+    }
+
+    return {
+      id: entry.id,
+      name: entry.name,
+      phone: entry.phone || '',
+      status,
+      qrDataUrl: entry.qrDataUrl || null,
+      lastError,
+      lastDisconnectAt,
+      lastDisconnectCode,
+      needsRescan,
+      updatedAt: entry.updatedAt,
+      profileName: entry.profileName || '',
+      profilePicUrl: entry.profilePicUrl || null,
+      connectedSince: entry.connectedSince || null,
+      online: Boolean(entry.online),
+      workerPort: entry.workerPort || WORKER_PORT,
+    };
+  }
+
+  function markAwaitingQr(id) {
+    const meta = ensureMeta(id);
+    meta.awaitingQr = true;
+    writeSidecar(id, { awaitingQr: true });
+  }
+
+  function finishQrPairingClose(id, { statusCode = null, timedOut = false, event = 'qr-expired' } = {}) {
+    const entry = runtimeState.get(id);
+    if (entry) {
+      entry.status = 'disconnected';
+      entry.qrDataUrl = null;
+      entry.online = false;
+    }
+    if (hasRecordedLastDisconnect(id)) {
+      const sidecar = readSidecar(id);
+      const last = sidecar.lastDisconnect && typeof sidecar.lastDisconnect === 'object' ? sidecar.lastDisconnect : {};
+      if (entry) {
+        entry.lastError = entry.lastError || last.reason || sidecar.lastError || null;
+        entry.lastDisconnectAt = entry.lastDisconnectAt || last.at || null;
+        if (entry.lastDisconnectCode == null) {
+          entry.lastDisconnectCode = parseDisconnectCode(last.statusCode);
+        }
+      }
+      markAwaitingQr(id);
+      logConnection(id, event, {
+        preserved: 1,
+        code: parseDisconnectCode(statusCode) ?? 'none',
+      });
+      return;
+    }
+    if (timedOut) {
+      recordDisconnect(id, {
+        statusCode: parseDisconnectCode(statusCode) ?? 408,
+        reason: describeDisconnectReason(statusCode, { qrExpired: true }),
+        needsRescan: false,
+        event: 'qr-expired',
+      });
+    } else {
+      recordDisconnect(id, {
+        statusCode,
+        reason: describeDisconnectReason(statusCode),
+        needsRescan: false,
+        event,
+      });
+    }
+    markAwaitingQr(id);
+  }
+
   function ensureRuntimeEntry(session) {
     const id = sanitizeSessionId(session.id);
     if (!runtimeState.has(id)) {
       const persisted = readPersistedMeta(id);
+      const sidecar = readSidecar(id);
+      const last = sidecar.lastDisconnect && typeof sidecar.lastDisconnect === 'object' ? sidecar.lastDisconnect : {};
       runtimeState.set(id, {
         id,
         name: session.name || id,
-        phone: session.phone || persisted.phone || '',
+        phone: session.phone || sidecar.phone || persisted.phone || '',
         status: session.status || 'disconnected',
         qrDataUrl: null,
-        lastError: null,
+        lastError: last.reason || sidecar.lastError || null,
+        lastDisconnectAt: last.at || null,
+        lastDisconnectCode: parseDisconnectCode(last.statusCode),
+        needsRescan: Boolean(sidecar.needsRescan),
         updatedAt: new Date().toISOString(),
-        profileName: persisted.profileName || '',
-        profilePicUrl: persisted.profilePicUrl || null,
-        connectedSince: persisted.connectedSince || null,
+        profileName: sidecar.profileName || persisted.profileName || '',
+        profilePicUrl: sidecar.profilePicUrl || persisted.profilePicUrl || null,
+        connectedSince: sidecar.connectedSince || persisted.connectedSince || null,
         online: false,
         workerPort,
       });
@@ -353,24 +599,45 @@ export function createWaManager(options = {}) {
     for (const [id, entry] of runtimeState.entries()) {
       const meta = ensureMeta(id);
       if (meta.stoppedManually || meta.needsRescan) continue;
-      if (entry.status !== 'connected') continue;
       const sock = sockets.get(id);
       const readyState = sock?.ws?.readyState;
       const socketDead = !sock || readyState === 2 || readyState === 3;
-      if (socketDead) {
-        scheduleReconnect(id, { immediate: false, reason: 'watchdog' });
+      const waitingQr = entry.status === 'qr';
+      if (waitingQr) {
+        if (socketDead && !meta.opening && !reconnectTimers.has(id)) {
+          finishQrPairingClose(id, { statusCode: 408, timedOut: true, event: 'qr-expired' });
+          emitStatus(id);
+        }
         continue;
       }
-      const idleMs = Date.now() - (meta.lastActivityAt || 0);
-      if (idleMs >= timing.idleUnavailableMs && !meta.presenceUnavailable && sock?.sendPresenceUpdate) {
-        try {
-          await sock.sendPresenceUpdate('unavailable');
-          meta.presenceUnavailable = true;
-          entry.online = false;
-          emitStatus(id);
-        } catch {
-          // presence opsional
+      if (entry.status === 'connected') {
+        if (socketDead) {
+          scheduleReconnect(id, { immediate: false, reason: 'watchdog' });
+          continue;
         }
+        const idleMs = Date.now() - (meta.lastActivityAt || 0);
+        if (idleMs >= timing.idleUnavailableMs && !meta.presenceUnavailable && sock?.sendPresenceUpdate) {
+          try {
+            await sock.sendPresenceUpdate('unavailable');
+            meta.presenceUnavailable = true;
+            entry.online = false;
+            emitStatus(id);
+          } catch {
+            // presence opsional
+          }
+        }
+        continue;
+      }
+      if (
+        (entry.status === 'disconnected' || entry.status === 'connecting') &&
+        socketDead &&
+        !meta.opening &&
+        !reconnectTimers.has(id) &&
+        !meta.awaitingQr &&
+        credsExist(id)
+      ) {
+        logConnection(id, 'watchdog-recover', { status: entry.status });
+        scheduleReconnect(id, { reason: 'watchdog' });
       }
     }
   }
@@ -391,7 +658,7 @@ export function createWaManager(options = {}) {
 
   function scheduleReconnect(id, { statusCode, DisconnectReason, reason } = {}) {
     const meta = ensureMeta(id);
-    if (meta.stoppedManually || meta.needsRescan) return;
+    if (shuttingDown || meta.stoppedManually || meta.needsRescan || meta.awaitingQr) return;
     if (reconnectTimers.has(id) || meta.opening) return;
     const delay = computeReconnectDelay(id, statusCode, DisconnectReason);
     const entry = runtimeState.get(id);
@@ -453,26 +720,28 @@ export function createWaManager(options = {}) {
     if (!entry) return;
     const jid = sock.user?.id || '';
     const phone = phoneFromJid(jid);
+    const previousPhone = entry.phone || '';
+    if (phone && previousPhone && phone !== previousPhone) {
+      entry.profileName = '';
+      entry.profilePicUrl = null;
+      entry.connectedSince = null;
+    }
     if (phone) entry.phone = phone;
     entry.profileName = sock.user?.name || entry.profileName || '';
     entry.online = true;
     entry.workerPort = workerPort;
     if (!entry.connectedSince) {
       const persisted = readPersistedMeta(id);
-      entry.connectedSince = persisted.connectedSince || new Date().toISOString();
+      const sidecar = readSidecar(id);
+      entry.connectedSince = sidecar.connectedSince || persisted.connectedSince || new Date().toISOString();
     }
     try {
       const pic = await sock.profilePictureUrl?.(jid, 'image');
-      entry.profilePicUrl = pic || null;
+      if (pic) entry.profilePicUrl = pic;
     } catch {
       entry.profilePicUrl = entry.profilePicUrl || null;
     }
-    writePersistedMeta(id, {
-      phone: entry.phone,
-      profileName: entry.profileName,
-      profilePicUrl: entry.profilePicUrl,
-      connectedSince: entry.connectedSince,
-    });
+    persistAccountSnapshot(id, entry);
   }
 
   function buildMessagePayload(id, msg, extra = {}) {
@@ -941,9 +1210,12 @@ export function createWaManager(options = {}) {
     meta.opening = true;
     meta.stoppedManually = false;
 
+    if (entry.status !== 'connected') {
+      preserveLastDisconnect(id, entry);
+    }
+
     if (!reconnect) {
       entry.status = 'connecting';
-      entry.lastError = null;
       entry.qrDataUrl = entry.status === 'qr' ? entry.qrDataUrl : null;
       emitStatus(id);
     } else {
@@ -1008,8 +1280,8 @@ export function createWaManager(options = {}) {
             entry.qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 1 });
             entry.status = 'qr';
             entry.online = false;
-            entry.lastError = null;
             emitStatus(id);
+            logConnection(id, 'qr', { ready: 1 });
           } catch (err) {
             entry.lastError = err?.message || 'Gagal membentuk QR';
             emitStatus(id);
@@ -1017,10 +1289,21 @@ export function createWaManager(options = {}) {
         }
         if (connection === 'open') {
           meta.reconnectAttempt = 0;
+          meta.badSessionAttempts = 0;
           meta.needsRescan = false;
+          meta.stoppedManually = false;
           entry.status = 'connected';
           entry.qrDataUrl = null;
           entry.lastError = null;
+          entry.needsRescan = false;
+          meta.awaitingQr = false;
+          writeSidecar(id, {
+            stoppedManually: false,
+            needsRescan: false,
+            badSessionAttempts: 0,
+            awaitingQr: false,
+          });
+          logConnection(id, 'open', { status: 'connected' });
           await fillAccountInfo(id, sock);
           try {
             await sock.sendPresenceUpdate?.('unavailable');
@@ -1035,31 +1318,82 @@ export function createWaManager(options = {}) {
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           const loggedOut = statusCode === (DisconnectReason?.loggedOut ?? 401);
           const badSession = statusCode === (DisconnectReason?.badSession ?? 500);
+          const timedOut = statusCode === (DisconnectReason?.timedOut ?? 408);
+          const wasQr = entry.status === 'qr';
           sockets.delete(id);
           entry.qrDataUrl = null;
           entry.online = false;
-          if (meta.stoppedManually) {
+          if (shuttingDown) {
             entry.status = 'disconnected';
+            entry.online = false;
             emitStatus(id);
             return;
           }
-          if (loggedOut || badSession) {
+          if (meta.stoppedManually) {
+            entry.status = 'disconnected';
+            recordDisconnect(id, {
+              statusCode,
+              reason: 'Koneksi WhatsApp diputus secara manual.',
+              needsRescan: false,
+              event: 'manual-close',
+            });
+            emitStatus(id);
+            return;
+          }
+          if (wasQr && (timedOut || hasRecordedLastDisconnect(id))) {
+            finishQrPairingClose(id, {
+              statusCode,
+              timedOut,
+              event: timedOut ? 'qr-expired' : 'qr-close',
+            });
+            emitStatus(id);
+            return;
+          }
+          if (loggedOut) {
             meta.needsRescan = true;
             entry.status = 'disconnected';
-            entry.lastError = loggedOut
-              ? 'Perangkat logout dari WhatsApp. Silakan scan QR ulang.'
-              : 'Sesi WhatsApp rusak. Silakan scan QR ulang.';
+            recordDisconnect(id, {
+              statusCode,
+              reason: describeDisconnectReason(401, { needsRescan: true }),
+              needsRescan: true,
+            });
             emitStatus(id);
+            return;
+          }
+          if (badSession) {
+            meta.badSessionAttempts = (meta.badSessionAttempts || 0) + 1;
+            const limit = Number(timing.badSessionRetryLimit || 3);
+            if (meta.badSessionAttempts > limit) {
+              meta.needsRescan = true;
+              entry.status = 'disconnected';
+              recordDisconnect(id, {
+                statusCode,
+                reason: describeDisconnectReason(500, { needsRescan: true }),
+                needsRescan: true,
+              });
+              emitStatus(id);
+              return;
+            }
+            entry.status = 'connecting';
+            recordDisconnect(id, {
+              statusCode,
+              reason: describeDisconnectReason(500),
+              needsRescan: false,
+              event: 'bad-session-retry',
+            });
+            emitStatus(id);
+            scheduleReconnect(id, { statusCode, DisconnectReason, reason: 'bad-session' });
             return;
           }
           entry.status = 'connecting';
-          if (statusCode === (DisconnectReason?.connectionReplaced ?? 440)) {
-            entry.lastError = 'Sesi dipakai di koneksi lain. Menunggu sebelum menyambung ulang.';
-          } else if (statusCode !== (DisconnectReason?.restartRequired ?? 515)) {
-            entry.lastError = 'Koneksi WhatsApp terputus. Menyambung ulang...';
-          } else {
-            entry.lastError = null;
-          }
+          recordDisconnect(id, {
+            statusCode,
+            reason:
+              statusCode === (DisconnectReason?.restartRequired ?? 515)
+                ? describeDisconnectReason(515)
+                : describeDisconnectReason(statusCode),
+            needsRescan: false,
+          });
           emitStatus(id);
           scheduleReconnect(id, { statusCode, DisconnectReason });
         }
@@ -1093,9 +1427,14 @@ export function createWaManager(options = {}) {
       meta.opening = false;
       entry.status = 'disconnected';
       entry.online = false;
-      entry.lastError = err?.message || 'Gagal memulai koneksi Baileys';
+      recordDisconnect(id, {
+        statusCode: err?.output?.statusCode ?? err?.statusCode ?? null,
+        reason: describeDisconnectReason(null, { startFailed: true }),
+        needsRescan: false,
+        event: 'start-failed',
+      });
       emitStatus(id);
-      if (!meta.stoppedManually && !meta.needsRescan && credsExist(id)) {
+      if (!meta.stoppedManually && !meta.needsRescan) {
         scheduleReconnect(id, { reason: 'start-failed' });
       }
       return publicSessionView(entry);
@@ -1122,14 +1461,16 @@ export function createWaManager(options = {}) {
     }
 
     const run = (async () => {
+      persistAccountSnapshot(id, entry);
       if (meta.needsRescan) {
         archiveSessionFolder(id);
         meta.needsRescan = false;
+        entry.needsRescan = false;
         entry.connectedSince = null;
-        entry.profilePicUrl = null;
-        entry.profileName = '';
       }
       meta.stoppedManually = false;
+      meta.awaitingQr = false;
+      writeSidecar(id, { stoppedManually: false, awaitingQr: false });
       clearReconnectTimer(id);
       return openSocket(session, handlers, { reconnect: false });
     })();
@@ -1143,10 +1484,30 @@ export function createWaManager(options = {}) {
   }
 
   async function restoreSessions(storeSessions = [], handlers = {}) {
+    startWatchdog();
     const restored = [];
     for (const session of storeSessions) {
       const id = sanitizeSessionId(session.id);
+      const entry = ensureRuntimeEntry({ ...session, id });
+      const meta = ensureMeta(id);
+      meta.handlers = { ...meta.handlers, ...handlers };
+      meta.sessionRef = { ...session, id, name: session.name || entry.name };
+      const sidecar = readSidecar(id);
+      meta.awaitingQr = Boolean(sidecar.awaitingQr);
+      if (meta.stoppedManually || meta.needsRescan || meta.awaitingQr) {
+        entry.status = 'disconnected';
+        entry.online = false;
+        entry.needsRescan = Boolean(meta.needsRescan);
+        emitStatus(id);
+        logConnection(id, 'restore-skip', {
+          manual: meta.stoppedManually ? 1 : 0,
+          needsRescan: meta.needsRescan ? 1 : 0,
+          awaitingQr: meta.awaitingQr ? 1 : 0,
+        });
+        continue;
+      }
       if (!credsExist(id)) continue;
+      logConnection(id, 'restore', { creds: 1 });
       restored.push(await startSession(session, handlers));
     }
     return restored;
@@ -1181,6 +1542,13 @@ export function createWaManager(options = {}) {
       entry.online = false;
       entry.updatedAt = new Date().toISOString();
     }
+    recordDisconnect(id, {
+      statusCode: null,
+      reason: 'Koneksi WhatsApp diputus secara manual.',
+      needsRescan: false,
+      event: 'manual-disconnect',
+    });
+    writeSidecar(id, { stoppedManually: true, needsRescan: false, awaitingQr: false });
 
     if (removeAuth) {
       archiveSessionFolder(id);
@@ -1274,6 +1642,7 @@ export function createWaManager(options = {}) {
   }
 
   async function shutdown() {
+    shuttingDown = true;
     if (watchdogTimer) {
       clearInterval(watchdogTimer);
       watchdogTimer = null;

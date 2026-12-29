@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWaManager, extractIncomingText, resolveIncomingPhone } from './wa-manager.mjs';
+import {
+  createWaManager,
+  describeDisconnectReason,
+  extractIncomingText,
+  parseDisconnectCode,
+  resolveIncomingPhone,
+} from './wa-manager.mjs';
 import { createStore } from './store.mjs';
 import { createAppServer } from './server.mjs';
 import { createEnvManager } from './env.mjs';
@@ -132,6 +138,20 @@ test('helper mengekstrak teks, media, dan nomor @lid', () => {
       key: { remoteJid: '123456789012345@lid', senderPn: '62812999888777@s.whatsapp.net' },
     }),
     '+62812999888777'
+  );
+});
+
+test('kode putus kosong tetap null, bukan 0', () => {
+  assert.equal(parseDisconnectCode(null), null);
+  assert.equal(parseDisconnectCode(undefined), null);
+  assert.equal(parseDisconnectCode(''), null);
+  assert.equal(parseDisconnectCode(401), 401);
+  assert.equal(describeDisconnectReason(null), 'Koneksi WhatsApp terputus. Menyambung ulang...');
+  assert.equal(describeDisconnectReason(undefined), 'Koneksi WhatsApp terputus. Menyambung ulang...');
+  assert.equal(describeDisconnectReason(''), 'Koneksi WhatsApp terputus. Menyambung ulang...');
+  assert.equal(
+    describeDisconnectReason(null, { needsRescan: true }),
+    'Sesi WhatsApp perlu dipindai ulang. Silakan scan QR.'
   );
 });
 
@@ -315,5 +335,410 @@ test('kirim keluar memanggil pengirim Baileys dan mencatat deliveredViaBaileys',
   assert.equal(mock.sockets[0].sent[0].content.text, 'Siap kak, katalog segera kami kirim.');
 
   await new Promise((resolve) => app.server.close(resolve));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('kode 500 dicoba ulang terbatas sebelum meminta scan QR', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-500-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: { ...FAST_TIMING, badSessionRetryLimit: 2 },
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 500 } } },
+  });
+  await waitFor(() => mock.sockets.length === 2);
+  mock.sockets[1].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 500 } } },
+  });
+  await waitFor(() => mock.sockets.length === 3);
+  mock.sockets[2].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 500 } } },
+  });
+  await sleep(120);
+  assert.equal(mock.sockets.length, 3);
+  const listed = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(listed.status, 'disconnected');
+  assert.equal(listed.needsRescan, true);
+  assert.match(listed.lastError || '', /scan QR ulang/i);
+  assert.equal(listed.lastDisconnectCode, 500);
+  assert.ok(listed.lastDisconnectAt);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('start gagal menyambung ulang dengan backoff', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-startfail-'));
+  const mock = createMockBaileys();
+  let loads = 0;
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => {
+      loads += 1;
+      if (loads === 1) throw new Error('baileys-unavailable');
+      return mock.module;
+    },
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  const first = await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  assert.equal(first.status, 'connecting');
+  assert.match(first.lastError || '', /Mencoba lagi/i);
+  await waitFor(() => mock.sockets.length === 1);
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('alasan putus dan profil bertahan setelah restart worker dan arsip sesi', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-persist-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 } } },
+  });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].needsRescan === true);
+  const before = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(before.profileName, 'SSCDigital.id');
+  assert.equal(before.profilePicUrl, 'https://example.com/profile.jpg');
+  await manager.shutdown();
+
+  const mock2 = createMockBaileys();
+  const manager2 = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock2.module,
+    timing: FAST_TIMING,
+  });
+  managers.push(manager2);
+  const restoredView = manager2.listSessions([{ id: 'wa-cs-utama', name: 'WhatsApp CS' }])[0];
+  assert.equal(restoredView.needsRescan, true);
+  assert.equal(restoredView.lastDisconnectCode, 401);
+  assert.match(restoredView.lastError || '', /scan QR ulang/i);
+  assert.equal(restoredView.profileName, 'SSCDigital.id');
+  assert.equal(restoredView.profilePicUrl, 'https://example.com/profile.jpg');
+
+  fs.mkdirSync(path.join(tmpDir, 'wa-cs-utama'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'wa-cs-utama', 'creds.json'), '{"mock":true}', 'utf8');
+  await manager2.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  const archived = fs.readdirSync(tmpDir).filter((name) => name.startsWith('wa-cs-utama.archived-'));
+  assert.equal(archived.length, 1);
+  assert.equal(fs.existsSync(path.join(tmpDir, archived[0], 'creds.json')), true);
+  const afterArchive = manager2.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(afterArchive.profileName, 'SSCDigital.id');
+  assert.equal(afterArchive.lastDisconnectCode, 401);
+  assert.equal(afterArchive.lastError, restoredView.lastError);
+  assert.equal(afterArchive.needsRescan, true);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('QR kedaluwarsa tidak membuat loop reconnect agresif', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-qrexp-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { qr: 'qr-payload-expire' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'qr');
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 408 } } },
+  });
+  await sleep(150);
+  assert.equal(mock.sockets.length, 1);
+  const listed = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(listed.status, 'disconnected');
+  assert.match(listed.lastError || '', /QR kedaluwarsa/i);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  assert.equal(mock.sockets.length, 2);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Sambungkan untuk QR mempertahankan alasan putus terakhir dan needsRescan UI', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-keep-connect-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 } } },
+  });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].needsRescan === true);
+  const original = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(original.lastDisconnectCode, 401);
+  assert.ok(original.lastDisconnectAt);
+  assert.match(original.lastError || '', /scan QR ulang/i);
+
+  const started = await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  assert.notEqual(started.status, 'connected');
+  assert.equal(started.lastError, original.lastError);
+  assert.equal(started.lastDisconnectAt, original.lastDisconnectAt);
+  assert.equal(started.lastDisconnectCode, 401);
+  assert.equal(started.needsRescan, true);
+
+  const duringConnect = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.notEqual(duringConnect.status, 'connected');
+  assert.equal(duringConnect.lastError, original.lastError);
+  assert.equal(duringConnect.lastDisconnectAt, original.lastDisconnectAt);
+  assert.equal(duringConnect.lastDisconnectCode, 401);
+  assert.equal(duringConnect.needsRescan, true);
+
+  mock.sockets[1].ev.emit('connection.update', { qr: 'qr-payload-keep-connect' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'qr');
+  const duringQr = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(duringQr.lastError, original.lastError);
+  assert.equal(duringQr.lastDisconnectAt, original.lastDisconnectAt);
+  assert.equal(duringQr.lastDisconnectCode, 401);
+  assert.equal(duringQr.needsRescan, true);
+
+  const sidecar = JSON.parse(fs.readFileSync(path.join(tmpDir, 'wa-cs-utama.urus-state.json'), 'utf8'));
+  assert.equal(sidecar.needsRescan, true);
+  assert.equal(sidecar.lastDisconnect?.statusCode, 401);
+  assert.equal(sidecar.lastDisconnect?.reason, original.lastError);
+
+  mock.sockets[1].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  const connected = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(connected.needsRescan, false);
+  assert.equal(connected.lastError, null);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('QR pairing mempertahankan alasan putus 401 yang sudah tercatat', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-qrkeep-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 } } },
+  });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].needsRescan === true);
+  const original = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(original.lastDisconnectCode, 401);
+  assert.ok(original.lastDisconnectAt);
+  assert.match(original.lastError || '', /scan QR ulang/i);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[1].ev.emit('connection.update', { qr: 'qr-payload-keep' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'qr');
+  mock.sockets[1].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 408 } } },
+  });
+  await sleep(150);
+  assert.equal(mock.sockets.length, 2);
+  const afterQr = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(afterQr.status, 'disconnected');
+  assert.equal(afterQr.lastDisconnectCode, 401);
+  assert.equal(afterQr.lastDisconnectAt, original.lastDisconnectAt);
+  assert.equal(afterQr.lastError, original.lastError);
+  assert.doesNotMatch(afterQr.lastError || '', /QR kedaluwarsa/i);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  assert.equal(mock.sockets.length, 3);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('close lain saat QR pairing tidak menimpa alasan putus asli', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-qrclose-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 } } },
+  });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].lastDisconnectCode === 401);
+  const original = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[1].ev.emit('connection.update', { qr: 'qr-payload-other-close' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'qr');
+  mock.sockets[1].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 428 } } },
+  });
+  await sleep(150);
+  assert.equal(mock.sockets.length, 2);
+  const afterQr = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(afterQr.lastDisconnectCode, 401);
+  assert.equal(afterQr.lastDisconnectAt, original.lastDisconnectAt);
+  assert.equal(afterQr.lastError, original.lastError);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('watchdog QR mempertahankan alasan putus asli', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-qrwdt-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: { ...FAST_TIMING, watchdogIntervalMs: 40 },
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  mock.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 } } },
+  });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].lastDisconnectCode === 401);
+  const original = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[1].ev.emit('connection.update', { qr: 'qr-payload-watchdog' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'qr');
+  mock.sockets[1].ws.readyState = 3;
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'disconnected', 1500);
+  await sleep(80);
+  assert.equal(mock.sockets.length, 2);
+  const afterQr = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(afterQr.lastDisconnectCode, 401);
+  assert.equal(afterQr.lastDisconnectAt, original.lastDisconnectAt);
+  assert.equal(afterQr.lastError, original.lastError);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('putus manual tanpa kode menyimpan lastDisconnectCode null', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-nullcode-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  await manager.disconnectSession('wa-cs-utama');
+  const listed = manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  assert.equal(listed.lastDisconnectCode, null);
+  await manager.shutdown();
+
+  const manager2 = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => createMockBaileys().module,
+    timing: FAST_TIMING,
+  });
+  managers.push(manager2);
+  const restored = manager2.listSessions([{ id: 'wa-cs-utama', name: 'WhatsApp CS' }])[0];
+  assert.equal(restored.lastDisconnectCode, null);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('watchdog memulihkan sesi disconnected yang masih punya kredensial', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-watch-'));
+  fs.mkdirSync(path.join(tmpDir, 'wa-cs-utama'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'wa-cs-utama', 'creds.json'), '{"mock":true}', 'utf8');
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: { ...FAST_TIMING, watchdogIntervalMs: 40 },
+    random: () => 0,
+  });
+  managers.push(manager);
+
+  await manager.restoreSessions([{ id: 'wa-cs-utama', name: 'WhatsApp CS' }]);
+  await waitFor(() => mock.sockets.length === 1);
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  mock.sockets[0].ws.readyState = 3;
+  await waitFor(() => mock.sockets.length === 2, 1500);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('putus manual tidak disambung ulang oleh watchdog atau restore', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-manual-'));
+  fs.mkdirSync(path.join(tmpDir, 'wa-cs-utama'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'wa-cs-utama', 'creds.json'), '{"mock":true}', 'utf8');
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: { ...FAST_TIMING, watchdogIntervalMs: 40 },
+  });
+  managers.push(manager);
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => manager.listSessions([{ id: 'wa-cs-utama' }])[0].status === 'connected');
+  await manager.disconnectSession('wa-cs-utama');
+  await sleep(150);
+  assert.equal(mock.sockets.length, 1);
+  await manager.shutdown();
+
+  const mock2 = createMockBaileys();
+  const manager2 = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock2.module,
+    timing: FAST_TIMING,
+  });
+  managers.push(manager2);
+  await manager2.restoreSessions([{ id: 'wa-cs-utama', name: 'WhatsApp CS' }]);
+  await sleep(80);
+  assert.equal(mock2.sockets.length, 0);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

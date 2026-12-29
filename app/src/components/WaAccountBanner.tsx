@@ -64,6 +64,14 @@ function AccountCard({
                 }`
               : 'Offline · Hubungkan ulang WhatsApp untuk menerima pesan.'}
           </p>
+          {!connected && (session.lastError || session.lastDisconnectAt) && (
+            <p className="min-w-0 break-words text-[11px] text-[#991B1B]" data-testid={`wa-disconnect-reason-${session.id}`}>
+              {session.lastDisconnectAt ? `Putus ${formatWibConnectedSince(session.lastDisconnectAt)}` : 'Putus'}
+              {session.lastDisconnectCode != null ? ` · kode ${session.lastDisconnectCode}` : ''}
+              {session.lastError ? ` · ${session.lastError}` : ''}
+              {session.needsRescan ? ' · perlu scan QR' : ''}
+            </p>
+          )}
         </div>
         {!connected && (
           <button

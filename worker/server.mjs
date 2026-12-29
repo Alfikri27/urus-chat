@@ -14,6 +14,9 @@ import {
 } from './gemini-usage.mjs';
 import { buildSnapshot } from './mcp-snapshot.mjs';
 import { extractIncomingText } from './wa-manager.mjs';
+import { acquireProcessLock, releaseProcessLock } from './process-lock.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function isLocalOwner(req) {
   const ip = String(req.socket?.remoteAddress || '');
@@ -752,7 +755,34 @@ const isDirectRun =
 
 if (isDirectRun) {
   const port = Number(process.env.PORT || 3894);
-  const { server } = createAppServer({ port, startJobs: true });
+  const sessionsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sessions');
+  const lock = acquireProcessLock(sessionsDir);
+  if (!lock.ok) {
+    console.error(
+      `[urus-chat] ${new Date().toISOString()} worker kedua ditolak sebelum membuka WhatsApp. Lock masih dipegang proses lain.`
+    );
+    process.exit(1);
+  }
+  const releaseLock = () => {
+    releaseProcessLock(sessionsDir);
+  };
+  process.on('exit', releaseLock);
+  const { server, waManager } = createAppServer({ port, startJobs: true });
+  const stop = async () => {
+    try {
+      await waManager.shutdown?.();
+    } catch {
+      // abaikan
+    }
+    releaseLock();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', () => {
+    void stop();
+  });
+  process.on('SIGTERM', () => {
+    void stop();
+  });
   server.listen(port, '0.0.0.0', () => {
     console.log(`[Urus Chat Worker] Aktif di http://127.0.0.1:${port}`);
   });

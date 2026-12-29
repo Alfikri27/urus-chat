@@ -113,6 +113,22 @@ export function UrusChatApp() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    const apply = () => {
+      const height = window.visualViewport?.height || window.innerHeight;
+      document.documentElement.style.setProperty('--urus-app-height', `${Math.round(height)}px`);
+    };
+    apply();
+    window.visualViewport?.addEventListener('resize', apply);
+    window.visualViewport?.addEventListener('scroll', apply);
+    window.addEventListener('resize', apply);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', apply);
+      window.visualViewport?.removeEventListener('scroll', apply);
+      window.removeEventListener('resize', apply);
+    };
+  }, []);
+
   const syncWithWorker = useCallback(async (urlToUse: string) => {
     const remote = await tryBootstrapFromWorker(urlToUse);
     if (remote) {
@@ -1289,11 +1305,21 @@ export function UrusChatApp() {
 
   const currentNav = NAV_ITEMS.find((n) => n.key === activeMenu) || NAV_ITEMS[0];
   const unreadConvs = state.conversations.filter((c) => c.unreadCount > 0);
+  const mobileChatOpen = activeMenu === 'inbox' && Boolean(selectedConvId);
+  const disconnectedSession =
+    state.waSessions.find((session) => session.status !== 'connected') || state.waSessions[0] || null;
 
   return (
-    <div className="flex h-dvh w-full max-w-full flex-col overflow-hidden bg-[#F3F4F6] text-[#111827]">
+    <div
+      className="flex h-screen w-full max-w-full flex-col overflow-hidden bg-[#F3F4F6] text-[#111827]"
+      style={{ height: 'var(--urus-app-height, 100dvh)' }}
+    >
       {/* TOP HEADER BAR (56px, FULL-WIDTH WHITE, PERSIS SOCIALCHAT) */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-2 lg:px-0">
+      <header
+        className={`relative z-20 h-14 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-2 lg:flex lg:px-0 ${
+          mobileChatOpen ? 'hidden' : 'flex'
+        }`}
+      >
         {/* Left: Logo + Compose Button */}
         <div className="flex items-center min-w-0">
           {/* Mobile menu button */}
@@ -1538,12 +1564,25 @@ export function UrusChatApp() {
         </div>
       </header>
 
-      <WaAccountBanner
-        sessions={state.waSessions}
-        selectedSessionId={waSessionFilter}
-        onSelectSession={setWaSessionFilter}
-        onConnect={(id) => void handleBannerConnect(id)}
-      />
+      <div className={mobileChatOpen ? 'hidden lg:block' : ''}>
+        <WaAccountBanner
+          sessions={state.waSessions}
+          selectedSessionId={waSessionFilter}
+          onSelectSession={setWaSessionFilter}
+          onConnect={(id) => void handleBannerConnect(id)}
+        />
+      </div>
+      {mobileChatOpen && disconnectedSession && disconnectedSession.status !== 'connected' && (
+        <button
+          type="button"
+          data-testid="wa-disconnect-strip"
+          onClick={() => void handleBannerConnect(disconnectedSession.id)}
+          className="flex h-8 w-full shrink-0 items-center gap-2 border-b border-[#FECACA] bg-[#FEF2F2] px-3 text-left lg:hidden"
+        >
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#DC2626]" />
+          <span className="truncate text-[11px] font-semibold text-[#B91C1C]">Terputus · Sambungkan</span>
+        </button>
+      )}
 
       {/* BODY: SLIM WHITE LEFT ICON RAIL (64px) + MAIN VIEWPORT */}
       <div className="flex min-h-0 flex-1 w-full max-w-full overflow-hidden">
@@ -1667,7 +1706,11 @@ export function UrusChatApp() {
         )}
 
         {/* MAIN MODULE VIEWPORT */}
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-14 lg:pb-0">
+        <main
+          className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden ${
+            mobileChatOpen ? 'overflow-hidden pb-0' : 'overflow-y-auto pb-14 lg:pb-0'
+          }`}
+        >
           {activeMenu === 'inbox' && (
             <InboxModule
               state={state}
@@ -1791,7 +1834,9 @@ export function UrusChatApp() {
 
       {/* MOBILE BOTTOM QUICK NAV (< lg) */}
       <nav
-        className="fixed bottom-0 left-0 right-0 z-30 flex lg:hidden h-14 items-center justify-around border-t border-[#E5E7EB] bg-white px-1"
+        className={`fixed bottom-0 left-0 right-0 z-30 h-14 items-center justify-around border-t border-[#E5E7EB] bg-white px-1 lg:hidden ${
+          mobileChatOpen ? 'hidden' : 'flex'
+        }`}
         aria-label="Navigasi Cepat HP"
       >
         {[
