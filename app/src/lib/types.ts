@@ -82,6 +82,8 @@ export interface Contact {
   jabatan: string;
   lastActiveAt: string;
   createdAt: string;
+  lid?: string;
+  waJid?: string;
 }
 
 export interface MediaAttachment {
@@ -149,6 +151,8 @@ export interface Conversation {
   lastMessageAt: string;
   firstResponseSeconds?: number;
   messages: ChatMessage[];
+  waSessionId?: string | null;
+  remoteJid?: string;
 }
 
 export interface PipelineStage {

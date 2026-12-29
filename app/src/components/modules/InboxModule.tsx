@@ -104,6 +104,7 @@ interface InboxModuleProps {
   ) => Promise<void>;
   onGoToIntegrations: () => void;
   onGoToAgents: () => void;
+  waSessionFilter?: string;
 }
 
 const EMOJI_LIST = ['😊', '🙏', '👍', '🎉', '🔥', '✅', '📦', '☕', '💬', '⭐', '❤️', '🙌'];
@@ -216,6 +217,7 @@ export function InboxModule({
   onUpdateLead,
   onGoToIntegrations,
   onGoToAgents,
+  waSessionFilter = '',
 }: InboxModuleProps) {
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'all' | 'unread' | 'unreplied' | 'waiting' | 'resolved'>('all');
@@ -267,21 +269,25 @@ export function InboxModule({
         channelId: filterChannel,
         labelId: filterLabel,
         agentId: filterAgent,
+        sessionId: waSessionFilter && waSessionFilter !== 'all' ? waSessionFilter : '',
       }),
-    [state.conversations, state.contacts, search, tab, filterChannel, filterLabel, filterAgent]
+    [state.conversations, state.contacts, search, tab, filterChannel, filterLabel, filterAgent, waSessionFilter]
   );
 
   const counts = useMemo(() => {
-    const all = state.conversations.length;
-    const unread = state.conversations.filter((c) => c.unreadCount > 0).length;
-    const unreplied = state.conversations.filter((c) => {
-      const last = [...c.messages].reverse().find((m) => !m.isInternal);
+    const scoped = waSessionFilter && waSessionFilter !== 'all'
+      ? state.conversations.filter((c) => !c.waSessionId || c.waSessionId === waSessionFilter)
+      : state.conversations;
+    const unread = scoped.filter((c) => c.unreadCount > 0).length;
+    const unreplied = scoped.filter((c) => {
+      const ordered = [...c.messages].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      const last = [...ordered].reverse().find((m) => !m.isInternal);
       return last?.senderType === 'customer';
     }).length;
-    const waiting = state.conversations.filter((c) => c.waitingRoom).length;
-    const resolved = state.conversations.filter((c) => c.status === 'resolved').length;
-    return { all, unread, unreplied, waiting, resolved };
-  }, [state.conversations]);
+    const waiting = scoped.filter((c) => c.waitingRoom).length;
+    const resolved = scoped.filter((c) => c.status === 'resolved').length;
+    return { all: scoped.length, unread, unreplied, waiting, resolved };
+  }, [state.conversations, waSessionFilter]);
 
   const selectedConv = useMemo(
     () => (selectedConvId ? state.conversations.find((c) => c.id === selectedConvId) || null : null),
@@ -322,9 +328,12 @@ export function InboxModule({
   const groupedMessages = useMemo(() => {
     if (!selectedConv) return [];
     const query = msgSearchQuery.trim().toLowerCase();
+    const ordered = [...selectedConv.messages].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
     const list = query
-      ? selectedConv.messages.filter((m) => m.text.toLowerCase().includes(query))
-      : selectedConv.messages;
+      ? ordered.filter((m) => m.text.toLowerCase().includes(query))
+      : ordered;
     const groups: Array<{ dateLabel: string; items: typeof list }> = [];
     for (const msg of list) {
       const dateLabel = formatWibDateLong(msg.createdAt);
@@ -608,15 +617,22 @@ export function InboxModule({
         <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
           {filteredConversations.length === 0 ? (
             <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
-              {state.conversations.length === 0 ? 'Belum ada pesan masuk — hubungkan WhatsApp untuk mulai menerima pesan.' : 'Tidak ada percakapan yang cocok dengan filter ini.'}
+              {state.conversations.length === 0
+                ? state.waSessions.some((s) => s.status === 'connected')
+                  ? 'Belum ada pesan masuk.'
+                  : 'Belum ada pesan masuk — hubungkan WhatsApp untuk mulai menerima pesan.'
+                : 'Tidak ada percakapan yang cocok dengan filter ini.'}
             </div>
           ) : (
             filteredConversations.map((conv) => {
               const ct = state.contacts.find((c) => c.id === conv.contactId);
               const ch = state.channels.find((c) => c.id === conv.channelId);
+              const orderedMessages = [...conv.messages].sort(
+                (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+              );
               const lastPublicMsg =
-                [...conv.messages].reverse().find((m) => !m.isInternal) ||
-                conv.messages[conv.messages.length - 1];
+                [...orderedMessages].reverse().find((m) => !m.isInternal) ||
+                orderedMessages[orderedMessages.length - 1];
               const isSelected = conv.id === selectedConvId;
 
               return (

@@ -1,16 +1,33 @@
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { maskEmail, maskName, maskPhone, scrub } from './mcp-mask.mjs';
 import { EMPTY_INPUT, LIST_INPUT, num, paging, type McpServerDef, type Row } from './mcp-server';
 
 /** Membaca snapshot mentah. Diinjeksi supaya bisa diuji tanpa file. */
 export type LoadSnapshot = () => Promise<unknown>;
 
-/** Snapshot dibuat worker/mcp-snapshot.mjs sebelum deploy (tidak masuk git). */
-export const readSnapshotFile: LoadSnapshot = async () =>
-  JSON.parse(await readFile(path.join(process.cwd(), 'src', 'lib', 'mcp-snapshot.json'), 'utf8'));
+/** Ambil data terkini langsung dari worker, bukan snapshot statis. */
+export const loadLiveWorkerSnapshot: LoadSnapshot = async () => {
+  const bases = [
+    process.env.URUS_CHAT_WORKER_URL,
+    'http://127.0.0.1:3894',
+  ].filter((value): value is string => Boolean(value && value.trim()));
+  let lastError: unknown;
+  for (const base of bases) {
+    try {
+      const res = await fetch(`${base.replace(/\/+$/, '')}/api/mcp/snapshot`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+      return await res.json();
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Worker tidak terjangkau');
+};
 
-const EMPTY_NOTE = 'Snapshot data belum tersedia atau tidak valid. Jalankan worker/mcp-snapshot.mjs lalu deploy ulang.';
+const EMPTY_NOTE = 'Data worker belum tersedia atau tidak valid. MCP membaca worker secara langsung.';
 
 const isRow = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter(isRow) : []);
@@ -60,7 +77,7 @@ export function createMcpServer(load: LoadSnapshot): McpServerDef {
       {
         name: 'urus_chat_summary',
         description:
-          'Ringkasan Urus Chat: percakapan per status, pesan belum dibaca, jumlah kontak, leads, campaign, channel, dan sesi WhatsApp per status. Data dari snapshot (lihat generatedAt).',
+          'Ringkasan Urus Chat: percakapan per status, pesan belum dibaca, jumlah kontak, leads, campaign, channel, dan sesi WhatsApp per status. Data dibaca langsung dari worker (lihat generatedAt).',
         inputSchema: EMPTY_INPUT,
         async run() {
           const { data, meta } = await snapshot(load);

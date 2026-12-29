@@ -54,8 +54,10 @@ export async function workerRequest<T>(
   try {
     const res = await fetch(baseUrl.replace(/\/+$/, '') + path, {
       ...init,
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache',
         ...(init.headers || {}),
       },
       signal: controller.signal,

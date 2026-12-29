@@ -1,11 +1,11 @@
 /**
- * Buat snapshot TERSAMAR untuk endpoint MCP di Vercel (worker lokal tidak terjangkau dari sana).
- * Jalankan sebelum deploy: node worker/mcp-snapshot.mjs
+ * Buat snapshot TERSAMAR untuk endpoint MCP.
+ * Worker VPS berdiri sendiri di /opt/urus-chat-worker, jadi masking diimpor dari folder worker.
  * Hanya kolom yang disebut di bawah yang ditulis; kredensial, QR, isi chat, dan catatan tidak disalin.
  */
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { maskEmail, maskName, maskPhone, scrub } from '../app/src/lib/mcp-mask.mjs';
+import { maskEmail, maskName, maskPhone, scrub } from './mcp-mask.mjs';
 
 const SOURCE_URL = 'http://127.0.0.1:3894/api/bootstrap';
 const OUTPUT = fileURLToPath(new URL('../app/src/lib/mcp-snapshot.json', import.meta.url));

@@ -147,6 +147,16 @@ export function formatWibDateShort(iso: string): string {
   }
 }
 
+export function formatWibConnectedSince(iso: string): string {
+  try {
+    const p = getJakartaParts(iso);
+    if (!p) return '-';
+    return `${Number(p.day)} ${p.monthShort} ${p.year}, ${p.hour}.${p.minute} WIB`;
+  } catch {
+    return '-';
+  }
+}
+
 export function getInitials(name: string): string {
   const parts = String(name || 'UC')
     .trim()
@@ -222,6 +232,7 @@ export function filterConversations(
     channelId?: string;
     labelId?: string;
     agentId?: string;
+    sessionId?: string;
   }
 ): Conversation[] {
   const q = (opts.q || '').trim().toLowerCase();
@@ -233,7 +244,10 @@ export function filterConversations(
       if (tab === 'assigned' && !conv.assignedAgentId) return false;
       if (tab === 'unread' && !(conv.unreadCount > 0)) return false;
       if (tab === 'unreplied') {
-        const lastPublic = [...conv.messages].reverse().find((m) => !m.isInternal);
+        const ordered = [...conv.messages].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+        const lastPublic = [...ordered].reverse().find((m) => !m.isInternal);
         if (!lastPublic || lastPublic.senderType !== 'customer') return false;
       }
       if (tab === 'resolved' && conv.status !== 'resolved') return false;
@@ -242,6 +256,7 @@ export function filterConversations(
       }
       if (opts.labelId && !conv.labelIds.includes(opts.labelId)) return false;
       if (opts.agentId && conv.assignedAgentId !== opts.agentId) return false;
+      if (opts.sessionId && conv.waSessionId && conv.waSessionId !== opts.sessionId) return false;
       if (q) {
         const hay = [
           contact?.name || '',

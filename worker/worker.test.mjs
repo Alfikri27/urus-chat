@@ -348,6 +348,11 @@ test('12. Pemakaian Gemini terbaca tanpa secret, status hanya bisa diubah dari l
   assert.equal(usageRes.json.costIdr, 0);
   assert.equal(usageRes.text.includes(FAKE_GEMINI_SECRET), false);
   assert.ok(Array.isArray(usageRes.json.bySource));
+  assert.ok(usageRes.json.checkedAt);
+  assert.equal(Number.isNaN(Date.parse(usageRes.json.checkedAt)), false);
+  const usageAgain = await api('/api/gemini/usage');
+  assert.ok(Date.parse(usageAgain.json.checkedAt) >= Date.parse(usageRes.json.checkedAt));
+  assert.equal(usageAgain.json.tokens.total, usageRes.json.tokens.total);
 
   const bad = await api('/api/gemini/billing', {
     method: 'PUT',

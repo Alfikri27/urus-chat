@@ -3,13 +3,89 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import pino from 'pino';
+import {
+  collectLidPnMappings,
+  isLidJid,
+  phoneFromJid as historyPhoneFromJid,
+  resolveMessageIdentity,
+  shouldIgnoreChatJid,
+  timestampToIso,
+} from './wa-history.mjs';
+
+const FULL_HISTORY_DAYS = 30;
+const FULL_HISTORY_REQUEST_VERSION = 2;
+const PEER_DATA_OPERATION_REQUEST_MESSAGE = 16;
+const FULL_HISTORY_SYNC_ON_DEMAND = 6;
+// Samakan dengan HistorySyncConfig pairing Baileys 6.7.24, plus jendela 30 hari.
+const FULL_HISTORY_SYNC_CONFIG = {
+  fullSyncDaysLimit: FULL_HISTORY_DAYS,
+  recentSyncDaysLimit: FULL_HISTORY_DAYS,
+  storageQuotaMb: 10240,
+  inlineInitialPayloadInE2EeMsg: true,
+  supportCallLogHistory: false,
+  supportBotUserAgentChatHistory: true,
+  supportCagReactionsAndPolls: true,
+  supportBizHostedMsg: true,
+  supportRecentSyncChunkMessageCountTuning: true,
+  supportHostedGroupMsg: true,
+  supportFbidBotChatHistory: true,
+  supportMessageAssociation: true,
+};
+
+function normalizeOwnJid(jid) {
+  const raw = String(jid || '').trim();
+  const at = raw.indexOf('@');
+  if (at <= 0) return '';
+  const user = raw.slice(0, at).split(':')[0].split('_')[0];
+  let server = raw.slice(at + 1);
+  if (!user || !server || server.includes('@')) return '';
+  if (server === 'c.us') server = 's.whatsapp.net';
+  return `${user}@${server}`;
+}
+
+function sanitizeHistoryErrorMessage(raw) {
+  let text = String(raw || 'unknown-error');
+  text = text.replace(/\b[\w.+-]+@(?:s\.whatsapp\.net|lid|g\.us|hosted|c\.us)\b/gi, '[jid]');
+  text = text.replace(/\+?\d[\d\s().-]{7,}\d/g, '[number]');
+  text = text.replace(/\b(?:bearer|token|secret|password|authorization)\b[=:]?\s*\S+/gi, '[redacted]');
+  text = text.replace(/[A-Za-z]:\\[^\s]+/g, '[path]');
+  text = text.replace(/\/(?:opt|home|Users|var|tmp)\/[^\s]+/g, '[path]');
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length > 180) text = `${text.slice(0, 180)}...`;
+  return text || 'unknown-error';
+}
+
+function describeSafeError(err) {
+  const name = String(err?.name || err?.constructor?.name || 'Error').replace(/[^\w.-]/g, '') || 'Error';
+  const rawCode = err?.output?.statusCode ?? err?.statusCode ?? err?.data;
+  const statusCode = Number.isFinite(Number(rawCode)) ? Number(rawCode) : '';
+  return {
+    name,
+    statusCode,
+    message: sanitizeHistoryErrorMessage(err?.message || err),
+  };
+}
+
+function readFullHistoryAttempt(persisted, syncStatus) {
+  return {
+    version: Number(persisted?.fullHistoryRequestVersion || syncStatus?.fullHistoryRequestVersion || 0),
+    requestedAt: persisted?.fullHistoryRequestedAt || syncStatus?.fullHistoryRequestedAt || '',
+    status: persisted?.fullHistoryRequestStatus || syncStatus?.fullHistoryRequestStatus || '',
+  };
+}
+
+function shouldRetryFailedFullHistory(attempt) {
+  return Boolean(
+    attempt.requestedAt &&
+      attempt.status === 'error' &&
+      attempt.version < FULL_HISTORY_REQUEST_VERSION
+  );
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_SESSIONS_DIR = path.join(__dirname, 'sessions');
 const WORKER_PORT = 3894;
-
-const STATUS_BROADCAST = 'status@broadcast';
 
 function sanitizeSessionId(rawId) {
   return String(rawId || '')
@@ -27,28 +103,12 @@ function defaultSleep(ms) {
   });
 }
 
-function jidUser(jid) {
-  return String(jid || '')
-    .split('@')[0]
-    .split(':')[0];
-}
-
 export function phoneFromJid(jid) {
-  const digits = jidUser(jid).replace(/\D/g, '');
-  return digits ? `+${digits}` : '';
+  return historyPhoneFromJid(jid);
 }
 
 export function resolveIncomingPhone(msg) {
-  const remoteJid = String(msg?.key?.remoteJid || '');
-  const senderPn = msg?.key?.senderPn || msg?.key?.participantPn || msg?.senderPn || '';
-  if (remoteJid.endsWith('@lid') && senderPn) {
-    return phoneFromJid(senderPn);
-  }
-  if (remoteJid.endsWith('@s.whatsapp.net') || remoteJid.endsWith('@c.us')) {
-    return phoneFromJid(remoteJid);
-  }
-  if (senderPn) return phoneFromJid(senderPn);
-  return phoneFromJid(remoteJid);
+  return resolveMessageIdentity(msg).phone || phoneFromJid(msg?.key?.remoteJid || '');
 }
 
 function unwrapMessageContent(message) {
@@ -89,10 +149,8 @@ export function extractIncomingText(message) {
 
 export function shouldIgnoreIncomingMessage(msg) {
   if (!msg?.key) return true;
-  if (msg.key.fromMe) return true;
   const remoteJid = String(msg.key.remoteJid || '');
-  if (!remoteJid || remoteJid === STATUS_BROADCAST || remoteJid.endsWith('@broadcast')) return true;
-  if (remoteJid.endsWith('@g.us')) return true;
+  if (shouldIgnoreChatJid(remoteJid)) return true;
   if (msg.message?.protocolMessage || msg.message?.reactionMessage) return true;
   return false;
 }
@@ -134,8 +192,36 @@ export function createWaManager(options = {}) {
     watchdogIntervalMs: 20000,
     watchdogStaleMs: 120000,
     idleUnavailableMs: 45000,
+    historyRecoverDelayMs: 2500,
+    historyStableDelayMs: 3000,
+    historyChatGapMs: 1600,
+    historyFetchCount: 50,
+    historyConversationFetchLimit: 80,
+    historyContactFetchLimit: 20,
     ...(options.timing || {}),
   };
+
+  function logCounts(event, fields) {
+    const parts = Object.entries(fields).map(([key, value]) => `${key}=${String(value).replace(/\s+/g, '_')}`);
+    console.log(`[urus-chat] ${event} ${parts.join(' ')}`);
+  }
+
+  function selectHistoryFetchTargets(chats, { onlyEmpty = false } = {}) {
+    const list = Array.isArray(chats) ? chats : [];
+    const conversations = list
+      .filter((chat) => chat.kind !== 'contact' && chat.conversationId)
+      .filter((chat) => !onlyEmpty || (chat.messageCount || 0) === 0)
+      .sort((a, b) => {
+        const emptyDelta = Number((a.messageCount || 0) === 0) - Number((b.messageCount || 0) === 0);
+        if (emptyDelta !== 0) return -emptyDelta;
+        return (a.oldestTimestampMs || 0) - (b.oldestTimestampMs || 0);
+      })
+      .slice(0, timing.historyConversationFetchLimit);
+    const contacts = list
+      .filter((chat) => chat.kind === 'contact' || !chat.conversationId)
+      .slice(0, timing.historyContactFetchLimit);
+    return { conversations, contacts, targets: [...conversations, ...contacts] };
+  }
 
   const sockets = new Map();
   const runtimeState = new Map();
@@ -389,39 +475,460 @@ export function createWaManager(options = {}) {
     });
   }
 
+  function buildMessagePayload(id, msg, extra = {}) {
+    const identity = resolveMessageIdentity(msg);
+    const text = extractIncomingText(msg.message);
+    return {
+      sessionId: id,
+      phone: identity.phone,
+      lid: identity.lid,
+      waJid: identity.waJid,
+      remoteJid: msg.key?.remoteJid || '',
+      pushName: msg.pushName || identity.phone || 'Pelanggan WA',
+      text,
+      waMessageId: msg.key?.id || '',
+      timestamp: timestampToIso(msg.messageTimestamp),
+      fromMe: Boolean(msg.key?.fromMe),
+      ...extra,
+    };
+  }
+
   async function handleIncomingUpsert(id, sock, upsert) {
     const meta = ensureMeta(id);
     touch(id);
-    if (upsert?.type && upsert.type !== 'notify') return;
+    const upsertType = upsert?.type || 'notify';
+    if (upsertType !== 'notify' && upsertType !== 'append') return;
+    logCounts('incoming-event', { messages: (upsert.messages || []).length, append: upsertType === 'append' ? 1 : 0 });
     for (const msg of upsert.messages || []) {
       if (shouldIgnoreIncomingMessage(msg)) continue;
       const text = extractIncomingText(msg.message);
       if (!text) continue;
-      const phone = resolveIncomingPhone(msg);
-      const payload = {
-        sessionId: id,
-        phone,
-        remoteJid: msg.key?.remoteJid || '',
-        pushName: msg.pushName || phone || 'Pelanggan WA',
-        text,
-        waMessageId: msg.key?.id || '',
-        timestamp: msg.messageTimestamp
-          ? new Date(Number(msg.messageTimestamp) * 1000).toISOString()
-          : new Date().toISOString(),
-      };
+      const timestamp = timestampToIso(msg.messageTimestamp);
+      const recent = Date.now() - Date.parse(timestamp) <= 120000;
+      const fromHistory = upsertType === 'append' && !recent;
+      const payload = buildMessagePayload(id, msg, {
+        fromHistory,
+        source: upsertType,
+        timestamp,
+      });
       try {
         await meta.handlers?.onIncomingMessage?.(payload);
       } catch {
-        // jangan putuskan sesi karena gagal simpan
+        logCounts('sync-error', { event: 'incoming', count: 1 });
       }
-      const delay = randBetween(timing.readDelayMinMs, timing.readDelayMaxMs);
-      void sleep(delay).then(async () => {
-        try {
-          await sock.readMessages?.([msg.key]);
-        } catch {
-          // abaikan gagal tandai dibaca
-        }
+      if (!fromHistory && !msg.key?.fromMe) {
+        const delay = randBetween(timing.readDelayMinMs, timing.readDelayMaxMs);
+        void sleep(delay).then(async () => {
+          try {
+            await sock.readMessages?.([msg.key]);
+          } catch {
+            // abaikan gagal tandai dibaca
+          }
+        });
+      }
+      if (!fromHistory) {
+        void fetchHistoryForFirstNaturalMessage(id, sock, payload);
+      }
+    }
+  }
+
+  async function handleHistorySet(id, history) {
+    const meta = ensureMeta(id);
+    touch(id);
+    const chats = history?.chats || [];
+    const contacts = history?.contacts || [];
+    const messages = history?.messages || [];
+    const lidPnMappings = collectLidPnMappings(history || {});
+    logCounts('history-event', {
+      chats: chats.length,
+      contacts: contacts.length,
+      messages: messages.length,
+      mappings: lidPnMappings.length,
+    });
+    try {
+      await meta.handlers?.onHistorySync?.({
+        sessionId: id,
+        chats,
+        contacts,
+        messages,
+        lidPnMappings,
+        phoneNumberToLidMappings: history?.phoneNumberToLidMappings || [],
+        isLatest: history?.isLatest,
+        syncType: history?.syncType,
+        extractText: extractIncomingText,
       });
+    } catch {
+      logCounts('sync-error', { event: 'history', count: 1 });
+    }
+  }
+
+  async function handleChats(id, chats, kind) {
+    const meta = ensureMeta(id);
+    try {
+      await meta.handlers?.onChats?.({ sessionId: id, chats: chats || [], kind });
+    } catch {
+      logCounts('sync-error', { event: 'chats', count: 1 });
+    }
+    void fetchMissingHistory(id);
+  }
+
+  async function handleContacts(id, contacts, kind) {
+    const meta = ensureMeta(id);
+    try {
+      await meta.handlers?.onContacts?.({ sessionId: id, contacts: contacts || [], kind });
+    } catch {
+      logCounts('sync-error', { event: 'contacts', count: 1 });
+    }
+    void fetchMissingHistory(id);
+  }
+
+  async function fetchOneChatHistory(id, sock, chat) {
+    if (!chat?.remoteJid || shouldIgnoreChatJid(chat.remoteJid)) return false;
+    if (typeof sock?.fetchMessageHistory !== 'function') return false;
+    const meta = ensureMeta(id);
+    if (!meta.historyRequested) meta.historyRequested = new Set();
+    if (meta.historyRequested.has(chat.remoteJid)) return false;
+    meta.historyRequested.add(chat.remoteJid);
+    try {
+      await sock.fetchMessageHistory(
+        timing.historyFetchCount,
+        {
+          remoteJid: chat.remoteJid,
+          id: chat.oldestMessageId || '0',
+          fromMe: Boolean(chat.oldestFromMe),
+        },
+        chat.oldestTimestampMs || Date.now()
+      );
+      return true;
+    } catch {
+      meta.historyRequested.delete(chat.remoteJid);
+      logCounts('sync-error', { event: 'fetch-history', count: 1 });
+      return false;
+    }
+  }
+
+  async function fetchHistoryForFirstNaturalMessage(id, sock, payload) {
+    const remoteJid = String(payload?.waJid || payload?.remoteJid || '');
+    if (!remoteJid || shouldIgnoreChatJid(remoteJid) || shouldIgnoreChatJid(payload?.remoteJid)) return;
+    const meta = ensureMeta(id);
+    const persisted = readPersistedMeta(id);
+    const requested = new Set(Array.isArray(persisted.incomingHistoryRequested) ? persisted.incomingHistoryRequested : []);
+    if (requested.has(remoteJid) || requested.has(payload?.remoteJid)) return;
+    const chats = (await meta.handlers?.listHistoryChats?.(id)) || [];
+    const chat =
+      chats.find((item) => item.remoteJid === remoteJid || item.remoteJid === payload?.remoteJid) || {
+        remoteJid,
+        oldestMessageId: payload?.waMessageId || '',
+        oldestFromMe: Boolean(payload?.fromMe),
+        oldestTimestampMs: Date.parse(payload?.timestamp || '') || Date.now(),
+        messageCount: 1,
+      };
+    if ((chat.messageCount || 0) > 1) return;
+    requested.add(remoteJid);
+    if (payload?.remoteJid) requested.add(payload.remoteJid);
+    writePersistedMeta(id, { incomingHistoryRequested: [...requested] });
+    logCounts('incoming-history-fetch', { chats: 1 });
+    await fetchOneChatHistory(id, sock, chat);
+  }
+
+  function canSendRawPeer(sock) {
+    return Boolean(
+      (sock?.user?.id || sock?.authState?.creds?.me?.id) &&
+        typeof sock?.createParticipantNodes === 'function' &&
+        typeof sock?.sendNode === 'function'
+    );
+  }
+
+  async function sendOwnPhoneFullHistoryRequest(sock, pdoMessage) {
+    if (!canSendRawPeer(sock)) {
+      if (typeof sock?.sendPeerDataOperationMessage !== 'function') {
+        throw new Error('Peer data operation unavailable');
+      }
+      return sock.sendPeerDataOperationMessage(pdoMessage);
+    }
+
+    const baileys = await getBaileys();
+    const meId = sock.user?.id || sock.authState?.creds?.me?.id || '';
+    const destination = normalizeOwnJid(meId);
+    if (!destination) {
+      const err = new Error('Not authenticated');
+      err.statusCode = 401;
+      throw err;
+    }
+    const protocolMessage = {
+      protocolMessage: {
+        peerDataOperationRequestMessage: pdoMessage,
+        type:
+          baileys?.proto?.Message?.ProtocolMessage?.Type?.PEER_DATA_OPERATION_REQUEST_MESSAGE ??
+          PEER_DATA_OPERATION_REQUEST_MESSAGE,
+      },
+    };
+    if (typeof sock.assertSessions === 'function') {
+      await sock.assertSessions([destination], false);
+    }
+    // Baileys 6.7.24 membungkus PDO peer dalam deviceSentMessage. HP utama mengharapkan protocolMessage mentah.
+    const encrypted = await sock.createParticipantNodes([destination], protocolMessage);
+    const encNode = encrypted?.nodes?.[0]?.content?.[0];
+    if (!encNode) {
+      throw new Error('Peer encrypt produced no ciphertext');
+    }
+    const msgId =
+      typeof baileys?.generateMessageIDV2 === 'function'
+        ? baileys.generateMessageIDV2(meId)
+        : `fh-${Date.now().toString(36)}`;
+    const content = [encNode];
+    if (
+      encrypted?.shouldIncludeDeviceIdentity &&
+      sock.authState?.creds?.account &&
+      typeof baileys?.encodeSignedDeviceIdentity === 'function'
+    ) {
+      content.push({
+        tag: 'device-identity',
+        attrs: {},
+        content: baileys.encodeSignedDeviceIdentity(sock.authState.creds.account, true),
+      });
+    }
+    await sock.sendNode({
+      tag: 'message',
+      attrs: {
+        id: msgId,
+        to: destination,
+        type: 'text',
+        category: 'peer',
+        push_priority: 'high_force',
+      },
+      content,
+    });
+    return msgId;
+  }
+
+  async function persistFullHistoryStatus(id, patch) {
+    writePersistedMeta(id, {
+      fullHistoryRequestedAt: patch.fullHistoryRequestedAt,
+      fullHistoryRequestStatus: patch.fullHistoryRequestStatus,
+      fullHistoryRequestVersion: FULL_HISTORY_REQUEST_VERSION,
+    });
+    const meta = ensureMeta(id);
+    await meta.handlers?.onHistoryStatus?.({
+      sessionId: id,
+      fullHistoryDays: FULL_HISTORY_DAYS,
+      fullHistoryRequestVersion: FULL_HISTORY_REQUEST_VERSION,
+      ...patch,
+    });
+  }
+
+  function logFullHistoryError(stage, err, extra = {}) {
+    const info = describeSafeError(err);
+    logCounts('full-history-request', {
+      status: 'error',
+      days: FULL_HISTORY_DAYS,
+      stage,
+      name: info.name,
+      code: info.statusCode === '' ? 'none' : info.statusCode,
+      message: info.message,
+      ...extra,
+    });
+    return info;
+  }
+
+  async function waitForStableHistoryConnection(id, sock) {
+    if (timing.historyStableDelayMs > 0) {
+      await sleep(timing.historyStableDelayMs);
+    }
+    const live = sockets.get(id);
+    const entry = runtimeState.get(id);
+    const readyState = live?.ws?.readyState;
+    const socketOpen = readyState === undefined || readyState === 1;
+    return Boolean(live && live === sock && entry?.status === 'connected' && socketOpen);
+  }
+
+  async function requestFullHistoryIfEmpty(id, sock) {
+    const meta = ensureMeta(id);
+    const entry = runtimeState.get(id);
+    if (!sock || entry?.status !== 'connected') {
+      logCounts('full-history-request', { status: 'skipped', reason: 'not-connected' });
+      return false;
+    }
+    if (typeof meta.handlers?.isHistoryStoreEmpty !== 'function') {
+      logCounts('full-history-request', { status: 'skipped', reason: 'no-store' });
+      return false;
+    }
+    let empty = false;
+    try {
+      empty = Boolean(await meta.handlers.isHistoryStoreEmpty(id));
+    } catch (err) {
+      const info = describeSafeError(err);
+      logCounts('sync-error', {
+        event: 'full-history-empty-check',
+        count: 1,
+        name: info.name,
+        message: info.message,
+      });
+      return false;
+    }
+    if (!empty) {
+      logCounts('full-history-request', { status: 'skipped', reason: 'store-not-empty' });
+      return false;
+    }
+    const persisted = readPersistedMeta(id);
+    let syncStatus = null;
+    try {
+      syncStatus = (await meta.handlers?.getHistorySyncStatus?.(id)) || null;
+    } catch {
+      syncStatus = null;
+    }
+    const attempt = readFullHistoryAttempt(persisted, syncStatus);
+    const retryFailed = shouldRetryFailedFullHistory(attempt);
+    if (attempt.version >= FULL_HISTORY_REQUEST_VERSION || (attempt.requestedAt && !retryFailed)) {
+      logCounts('full-history-request', { status: 'skipped', reason: 'already-requested' });
+      return false;
+    }
+    if (!canSendRawPeer(sock) && typeof sock.sendPeerDataOperationMessage !== 'function') {
+      logCounts('full-history-request', { status: 'unavailable' });
+      return false;
+    }
+    let requestType = FULL_HISTORY_SYNC_ON_DEMAND;
+    try {
+      const baileys = await getBaileys();
+      requestType =
+        baileys?.proto?.Message?.PeerDataOperationRequestType?.FULL_HISTORY_SYNC_ON_DEMAND ??
+        FULL_HISTORY_SYNC_ON_DEMAND;
+    } catch {
+      requestType = FULL_HISTORY_SYNC_ON_DEMAND;
+    }
+    const requestedAt = new Date().toISOString();
+    const pdoMessage = {
+      peerDataOperationRequestType: requestType,
+      fullHistorySyncOnDemandRequest: {
+        requestMetadata: { requestId: `fh-${Date.now().toString(36)}` },
+        historySyncConfig: { ...FULL_HISTORY_SYNC_CONFIG },
+      },
+    };
+    try {
+      await sendOwnPhoneFullHistoryRequest(sock, pdoMessage);
+    } catch (err) {
+      const info = logFullHistoryError('send', err, retryFailed ? { retry: 1 } : {});
+      try {
+        await persistFullHistoryStatus(id, {
+          fullHistoryRequestedAt: requestedAt,
+          fullHistoryRequestStatus: 'error',
+          fullHistoryRequestStage: 'send',
+          fullHistoryErrorName: info.name,
+          fullHistoryErrorCode: info.statusCode === '' ? null : info.statusCode,
+          fullHistoryErrorMessage: info.message,
+        });
+      } catch (persistErr) {
+        logFullHistoryError('persist', persistErr, retryFailed ? { retry: 1 } : {});
+      }
+      return false;
+    }
+    try {
+      await persistFullHistoryStatus(id, {
+        fullHistoryRequestedAt: requestedAt,
+        fullHistoryRequestStatus: 'sent',
+        fullHistoryRequestStage: 'send',
+        fullHistoryErrorName: '',
+        fullHistoryErrorCode: null,
+        fullHistoryErrorMessage: '',
+      });
+      logCounts('full-history-request', {
+        status: 'sent',
+        days: FULL_HISTORY_DAYS,
+        ...(retryFailed ? { retry: 1 } : {}),
+      });
+      return true;
+    } catch (err) {
+      logFullHistoryError('persist', err, retryFailed ? { retry: 1 } : {});
+      writePersistedMeta(id, {
+        fullHistoryRequestedAt: requestedAt,
+        fullHistoryRequestStatus: 'sent',
+        fullHistoryRequestVersion: FULL_HISTORY_REQUEST_VERSION,
+      });
+      return true;
+    }
+  }
+
+  async function fetchMissingHistory(id) {
+    const meta = ensureMeta(id);
+    const sock = sockets.get(id);
+    const entry = runtimeState.get(id);
+    if (!sock || entry?.status !== 'connected' || meta.recoveringHistory || meta.fetchingMissingHistory) return;
+    meta.fetchingMissingHistory = true;
+    try {
+      const selected = selectHistoryFetchTargets(await meta.handlers?.listHistoryChats?.(id), { onlyEmpty: true });
+      logCounts('history-fetch', {
+        conversations: selected.conversations.length,
+        contacts: selected.contacts.length,
+      });
+      for (const chat of selected.targets) {
+        const fetched = await fetchOneChatHistory(id, sock, chat);
+        if (fetched) await sleep(timing.historyChatGapMs);
+      }
+    } finally {
+      meta.fetchingMissingHistory = false;
+    }
+  }
+
+  async function recoverHistory(id, sock) {
+    const meta = ensureMeta(id);
+    const entry = runtimeState.get(id);
+    if (!sock || entry?.status !== 'connected') return;
+    if (meta.recoveringHistory) return;
+    meta.recoveringHistory = true;
+    try {
+      await meta.handlers?.onHistoryStatus?.({
+        sessionId: id,
+        status: 'recovering',
+        note: 'Memulihkan kontak dan riwayat dari sesi yang ada.',
+      });
+      try {
+        await sock.resyncAppState?.(
+          ['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'],
+          false
+        );
+      } catch {
+        logCounts('sync-error', { event: 'app-state', count: 1 });
+      }
+      await sleep(timing.historyRecoverDelayMs);
+      const stable = await waitForStableHistoryConnection(id, sock);
+      if (!stable) {
+        logCounts('full-history-request', { status: 'skipped', reason: 'not-stable' });
+      } else {
+        await requestFullHistoryIfEmpty(id, sock);
+      }
+      await sleep(timing.historyRecoverDelayMs);
+      let fetched = 0;
+      const pull = async () => {
+        const selected = selectHistoryFetchTargets(await meta.handlers?.listHistoryChats?.(id));
+        logCounts('history-recover', {
+          conversations: selected.conversations.length,
+          contacts: selected.contacts.length,
+        });
+        for (const chat of selected.targets) {
+          const ok = await fetchOneChatHistory(id, sock, chat);
+          if (ok) {
+            fetched += 1;
+            await sleep(timing.historyChatGapMs);
+          }
+        }
+        return selected.targets.length;
+      };
+      let knownChats = await pull();
+      await sleep(timing.historyRecoverDelayMs);
+      knownChats = Math.max(knownChats, await pull());
+      await meta.handlers?.onHistoryStatus?.({
+        sessionId: id,
+        status: 'idle',
+        fetchedChats: fetched,
+        recoveredAt: new Date().toISOString(),
+        limitation:
+          knownChats === 0
+            ? 'Daftar chat belum tersedia dari app-state. Riwayat penuh pairing mungkin sudah lewat; on-demand menunggu chat muncul atau HP online.'
+            : 'Pemulihan on-demand bergantung pada HP utama online dan batas riwayat WhatsApp.',
+      });
+    } finally {
+      meta.recoveringHistory = false;
+      void fetchMissingHistory(id);
     }
   }
 
@@ -480,7 +987,8 @@ export function createWaManager(options = {}) {
         browser: ['Urus Chat', 'Chrome', '1.0.0'],
         markOnlineOnConnect: false,
         keepAliveIntervalMs: 30000,
-        syncFullHistory: false,
+        syncFullHistory: true,
+        shouldSyncHistoryMessage: () => true,
       });
 
       sockets.set(id, sock);
@@ -522,6 +1030,7 @@ export function createWaManager(options = {}) {
             entry.online = true;
           }
           emitStatus(id);
+          void recoverHistory(id, sock);
         } else if (connection === 'close') {
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           const loggedOut = statusCode === (DisconnectReason?.loggedOut ?? 401);
@@ -558,6 +1067,24 @@ export function createWaManager(options = {}) {
 
       sock.ev.on('messages.upsert', (upsert) => {
         void handleIncomingUpsert(id, sock, upsert);
+      });
+      sock.ev.on('messaging-history.set', (history) => {
+        void handleHistorySet(id, history);
+      });
+      sock.ev.on('chats.upsert', (chats) => {
+        void handleChats(id, chats, 'upsert');
+      });
+      sock.ev.on('chats.update', (chats) => {
+        void handleChats(id, chats, 'update');
+      });
+      sock.ev.on('contacts.upsert', (contacts) => {
+        void handleContacts(id, contacts, 'upsert');
+      });
+      sock.ev.on('contacts.update', (contacts) => {
+        void handleContacts(id, contacts, 'update');
+      });
+      sock.ev.on('chats.phoneNumberShare', (share) => {
+        void ensureMeta(id).handlers?.onPhoneShare?.({ sessionId: id, ...share });
       });
 
       meta.opening = false;
@@ -664,7 +1191,7 @@ export function createWaManager(options = {}) {
     return entry ? publicSessionView(entry) : { id, status: 'disconnected', qrDataUrl: null, workerPort };
   }
 
-  async function sendTextMessage(sessionId, phone, text) {
+  async function sendTextMessage(sessionId, phone, text, options = {}) {
     const id = sanitizeSessionId(sessionId);
     const previous = sendQueues.get(id) || Promise.resolve();
     let release;
@@ -685,10 +1212,16 @@ export function createWaManager(options = {}) {
         return { deliveredViaBaileys: false, reason: 'session-not-connected' };
       }
       const digits = String(phone || '').replace(/\D/g, '');
-      if (!digits) {
+      const preferredJid = String(options.remoteJid || '');
+      let jid = '';
+      if (preferredJid && (preferredJid.endsWith('@s.whatsapp.net') || isLidJid(preferredJid))) {
+        jid = preferredJid;
+      } else if (digits) {
+        jid = `${digits}@s.whatsapp.net`;
+      }
+      if (!jid) {
         return { deliveredViaBaileys: false, reason: 'invalid-phone' };
       }
-      const jid = `${digits}@s.whatsapp.net`;
       const body = String(text || '').trim();
       if (!body) {
         return { deliveredViaBaileys: false, reason: 'empty-text' };
@@ -715,7 +1248,7 @@ export function createWaManager(options = {}) {
           } catch {
             // presence opsional
           }
-          await liveSock.sendMessage(jid, { text: body });
+          const sent = await liveSock.sendMessage(jid, { text: body });
           try {
             await liveSock.sendPresenceUpdate?.(jid, 'paused');
           } catch {
@@ -723,7 +1256,7 @@ export function createWaManager(options = {}) {
           }
           meta.lastSendAt = Date.now();
           touch(id);
-          return { deliveredViaBaileys: true, jid };
+          return { deliveredViaBaileys: true, jid, waMessageId: sent?.key?.id || '' };
         } catch (err) {
           lastError = err;
           if (attempt < 2) {
@@ -766,6 +1299,11 @@ export function createWaManager(options = {}) {
     restoreSessions,
     disconnectSession,
     sendTextMessage,
+    recoverHistory: async (sessionId) => {
+      const id = sanitizeSessionId(sessionId);
+      const sock = sockets.get(id);
+      return recoverHistory(id, sock);
+    },
     shutdown,
     credsExist,
   };

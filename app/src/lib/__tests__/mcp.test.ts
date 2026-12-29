@@ -130,7 +130,7 @@ test('urus-chat: snapshot tidak ada atau tidak valid menghasilkan data kosong da
   for (const load of loaders) {
     for (const tool of createMcpServer(load).tools) {
       const value = (await tool.run({})) as { note?: string; generatedAt: string | null };
-      assert.match(value.note ?? '', /Snapshot/);
+      assert.match(value.note ?? '', /worker/);
       assert.equal(value.generatedAt, null);
     }
   }

@@ -22,6 +22,9 @@ const FAST_TIMING = {
   retryDelaysMs: [5, 5, 5],
   watchdogIntervalMs: 10_000,
   idleUnavailableMs: 60_000,
+  historyRecoverDelayMs: 0,
+  historyStableDelayMs: 0,
+  historyChatGapMs: 0,
 };
 
 function sleep(ms) {
@@ -70,6 +73,19 @@ function createMockBaileys() {
         sock.reads.push(keys);
       },
       profilePictureUrl: async () => 'https://example.com/profile.jpg',
+      fetchMessageHistory: async (count, key, ts) => {
+        sock.historyFetches = sock.historyFetches || [];
+        sock.historyFetches.push({ count, key, ts });
+        return `hist-${sock.historyFetches.length}`;
+      },
+      sendPeerDataOperationMessage: async (pdo) => {
+        sock.peerRequests = sock.peerRequests || [];
+        sock.peerRequests.push(pdo);
+        return `pdo-${sock.peerRequests.length}`;
+      },
+      resyncAppState: async () => {
+        sock.appStateResyncs = (sock.appStateResyncs || 0) + 1;
+      },
       logout: async () => {},
       end: () => {
         sock.ws.readyState = 3;

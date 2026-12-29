@@ -12,10 +12,44 @@ import {
   recordGeminiUsage,
   summarizeGeminiUsage,
 } from './gemini-usage.mjs';
+import { buildSnapshot } from './mcp-snapshot.mjs';
+import { extractIncomingText } from './wa-manager.mjs';
 
 function isLocalOwner(req) {
   const ip = String(req.socket?.remoteAddress || '');
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function headerText(req, name) {
+  const value = req.headers?.[name];
+  if (Array.isArray(value)) return value.join(',').trim();
+  return String(value || '').trim();
+}
+
+/** Caddy dan rewrite Next membuat permintaan publik terlihat dari 127.0.0.1. */
+function cameThroughProxy(req) {
+  const headers = req.headers || {};
+  for (const key of Object.keys(headers)) {
+    const name = key.toLowerCase();
+    if (
+      name.startsWith('x-forwarded-') ||
+      name === 'forwarded' ||
+      name === 'via' ||
+      name === 'x-real-ip'
+    ) {
+      if (headerText(req, key)) return true;
+    }
+  }
+  return Boolean(headerText(req, 'origin'));
+}
+
+function isDirectLocalRequest(req) {
+  return isLocalOwner(req) && !cameThroughProxy(req);
+}
+
+function logCounts(event, fields) {
+  const parts = Object.entries(fields).map(([key, value]) => `${key}=${value}`);
+  console.log(`[urus-chat] ${event} ${parts.join(' ')}`);
 }
 
 function setCorsHeaders(res) {
@@ -28,7 +62,10 @@ function setCorsHeaders(res) {
 
 function sendJson(res, statusCode, data) {
   setCorsHeaders(res);
-  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+  });
   res.end(JSON.stringify(data));
 }
 
@@ -89,8 +126,51 @@ export function createAppServer(options = {}) {
         store.updateWaSession(sid, { status: st.status, phone: st.phone });
       },
       onIncomingMessage: async (payload) => {
-        store.receiveIncomingWaMessage(payload);
+        const result = store.receiveIncomingWaMessage(payload);
+        logCounts('incoming', {
+          stored: result && !result.duplicate ? 1 : 0,
+          duplicate: result?.duplicate ? 1 : 0,
+          history: payload.fromHistory ? 1 : 0,
+        });
       },
+      onHistorySync: async (payload) => {
+        const stats = store.ingestMessagingHistory(payload.sessionId, {
+          ...payload,
+          extractText: payload.extractText || extractIncomingText,
+        });
+        const prev = store.getHistorySyncStatus(payload.sessionId) || {};
+        store.setHistorySyncStatus(payload.sessionId, {
+          status: payload.isLatest ? 'history-received' : prev.status || 'history-received',
+          contacts: (prev.contacts || 0) + stats.contacts,
+          chats: (prev.chats || 0) + stats.chats,
+          messages: (prev.messages || 0) + stats.messages,
+          lastHistoryAt: new Date().toISOString(),
+        });
+        logCounts('history', {
+          chats: stats.chats,
+          contacts: stats.contacts,
+          messages: stats.messages,
+          skipped: stats.skipped,
+          mappings: stats.mappings,
+        });
+      },
+      onChats: async ({ sessionId, chats }) => {
+        const stats = store.ingestMessagingHistory(sessionId, { chats, contacts: [], messages: [], extractText: extractIncomingText });
+        logCounts('chats', { chats: stats.chats, skipped: stats.skipped });
+      },
+      onContacts: async ({ sessionId, contacts }) => {
+        const stats = store.ingestMessagingHistory(sessionId, { chats: [], contacts, messages: [], extractText: extractIncomingText });
+        logCounts('contacts', { contacts: stats.contacts, skipped: stats.skipped });
+      },
+      onPhoneShare: async (share) => {
+        store.applyPhoneNumberShare(share);
+      },
+      onHistoryStatus: async (patch) => {
+        store.setHistorySyncStatus(patch.sessionId, patch);
+      },
+      listHistoryChats: (sessionId) => store.listHistoryChats(sessionId),
+      isHistoryStoreEmpty: (sessionId) => store.isHistoryStoreEmpty(sessionId),
+      getHistorySyncStatus: (sessionId) => store.getHistorySyncStatus(sessionId),
     };
   }
 
@@ -148,6 +228,7 @@ export function createAppServer(options = {}) {
           channelId: urlObj.searchParams.get('channelId') || '',
           labelId: urlObj.searchParams.get('labelId') || '',
           agentId: urlObj.searchParams.get('agentId') || '',
+          sessionId: urlObj.searchParams.get('sessionId') || '',
         });
         return sendJson(res, 200, { conversations: items });
       }
@@ -158,7 +239,14 @@ export function createAppServer(options = {}) {
         if (method === 'GET') {
           const conv = store.getState().conversations.find((c) => c.id === id);
           if (!conv) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan' });
-          return sendJson(res, 200, { conversation: conv });
+          return sendJson(res, 200, {
+            conversation: {
+              ...conv,
+              messages: [...(conv.messages || [])].sort(
+                (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+              ),
+            },
+          });
         }
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
@@ -180,14 +268,20 @@ export function createAppServer(options = {}) {
         if (!isInternal && conv.channelType === 'whatsapp' && String(body.text || result.message.text || '').trim()) {
           const contact = store.getState().contacts.find((c) => c.id === conv.contactId);
           const sessions = waManager.listSessions(store.getState().waSessions);
-          const connected = sessions.find((s) => s.status === 'connected');
+          const preferredId = conv.waSessionId || '';
+          const connected =
+            sessions.find((s) => s.id === preferredId && s.status === 'connected') ||
+            sessions.find((s) => s.status === 'connected');
           let delivery = { deliveredViaBaileys: false, reason: 'session-not-connected' };
-          if (connected && contact?.phone) {
+          if (preferredId && !sessions.find((s) => s.id === preferredId && s.status === 'connected')) {
+            delivery = { deliveredViaBaileys: false, reason: 'conversation-session-not-connected' };
+          } else if (connected && (contact?.phone || conv.remoteJid)) {
             try {
               delivery = await waManager.sendTextMessage(
                 connected.id,
-                contact.phone,
-                String(body.text || result.message.text || '').trim()
+                contact?.phone || '',
+                String(body.text || result.message.text || '').trim(),
+                { remoteJid: conv.remoteJid || '' }
               );
             } catch (err) {
               delivery = { deliveredViaBaileys: false, reason: err?.message || 'send-failed' };
@@ -239,10 +333,68 @@ export function createAppServer(options = {}) {
         return sendJson(res, 200, result);
       }
 
+      if (method === 'GET' && pathname === '/api/mcp/snapshot') {
+        if (!isDirectLocalRequest(req)) {
+          return sendJson(res, 403, { error: 'Snapshot MCP hanya bisa dibaca langsung dari web server lokal.' });
+        }
+        const s = store.getState();
+        return sendJson(
+          res,
+          200,
+          buildSnapshot(
+            {
+              ...s,
+              waSessions: waManager.listSessions(s.waSessions),
+              reports: store.buildReports(),
+            },
+            new Date()
+          )
+        );
+      }
+
+      if (method === 'GET' && pathname === '/api/wa/history-sync') {
+        const sessions = waManager.listSessions(store.getState().waSessions);
+        return sendJson(res, 200, {
+          historySync: store.getHistorySyncStatus(),
+          counts: {
+            conversations: store.getState().conversations.length,
+            contacts: store.getState().contacts.length,
+          },
+          sessions: sessions.map((s) => ({
+            id: s.id,
+            status: s.status,
+            phone: s.phone,
+            profileName: s.profileName,
+          })),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/wa/history-sync') {
+        if (!isDirectLocalRequest(req)) {
+          return sendJson(res, 403, { error: 'Pemulihan riwayat hanya bisa dipicu langsung dari worker lokal.' });
+        }
+        const body = await readJsonBody(req);
+        const sessions = waManager.listSessions(store.getState().waSessions);
+        const targets = body.sessionId
+          ? sessions.filter((s) => s.id === body.sessionId)
+          : sessions.filter((s) => s.status === 'connected');
+        const started = [];
+        for (const session of targets) {
+          store.setHistorySyncStatus(session.id, { status: 'recovering', requestedAt: new Date().toISOString() });
+          void waManager.recoverHistory?.(session.id);
+          started.push(session.id);
+        }
+        return sendJson(res, 202, { started, historySync: store.getHistorySyncStatus() });
+      }
+
       if (method === 'GET' && pathname === '/api/gemini/usage') {
         if (options.startJobs) void maybeRefreshPricing(metaPath);
         const summary = summarizeGeminiUsage(usagePath, Date.now(), metaPath);
-        return sendJson(res, 200, summary);
+        return sendJson(res, 200, {
+          ...summary,
+          lastUsageAt: summary.updatedAt,
+          checkedAt: new Date().toISOString(),
+        });
       }
 
       if (method === 'PUT' && pathname === '/api/gemini/billing') {
@@ -585,6 +737,7 @@ export function createAppServer(options = {}) {
 
       return sendJson(res, 404, { error: `Endpoint tidak ditemukan: ${method} ${pathname}` });
     } catch (err) {
+      logCounts('request-error', { status: 400 });
       return sendJson(res, 400, { error: err?.message || 'Terjadi kesalahan server' });
     }
   });

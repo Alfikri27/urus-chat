@@ -15,6 +15,8 @@ export interface GeminiUsage extends UsageSum {
   error?: string;
   startedAt: string | null;
   updatedAt: string | null;
+  lastUsageAt?: string | null;
+  checkedAt?: string | null;
   today: UsageSum;
   bySource: Array<UsageSum & { source: 'saran-inbox' | 'chatbot' | 'preview'; label: string }>;
   byModel?: Array<UsageSum & { model: string; pricedAs: string }>;

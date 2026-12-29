@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Bell,
   Bot,
   Clock,
@@ -56,6 +55,7 @@ import {
 import { ConfirmModal } from './ConfirmModal';
 import { notifyGeminiUsageChanged } from '@/lib/gemini-cost';
 import { InboxModule } from './modules/InboxModule';
+import { WaAccountBanner } from './WaAccountBanner';
 import { PipelineModule } from './modules/PipelineModule';
 import { ContactsModule } from './modules/ContactsModule';
 import { CampaignsModule } from './modules/CampaignsModule';
@@ -88,7 +88,8 @@ export function UrusChatApp() {
   const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('akun');
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [showAlertBanner, setShowAlertBanner] = useState(true);
+  const [waSessionFilter, setWaSessionFilter] = useState('all');
+  const [qrModalSessionId, setQrModalSessionId] = useState<string | null>(null);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [showAppGridMenu, setShowAppGridMenu] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
@@ -168,9 +169,15 @@ export function UrusChatApp() {
         setState((prev) => ({
           ...prev,
           conversations: Array.isArray(convRes.conversations)
-            ? convRes.conversations.map((c) =>
-                c.id === selectedConvId ? { ...c, unreadCount: 0 } : c
-              )
+            ? convRes.conversations
+                .map((c) => ({
+                  ...c,
+                  messages: [...(c.messages || [])].sort(
+                    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+                  ),
+                  unreadCount: c.id === selectedConvId ? 0 : c.unreadCount,
+                }))
+                .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
             : prev.conversations,
           contacts: Array.isArray(contactRes.contacts)
             ? contactRes.contacts.map((c) => ({
@@ -192,12 +199,19 @@ export function UrusChatApp() {
       } catch {
         // abaikan gangguan sesaat
       }
-    }, 3000);
+    }, 2500);
     return () => clearInterval(timer);
   }, [workerOnline, workerUrl, selectedConvId]);
 
   const totalUnread = state.conversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
-  const hasDisconnectedWa = state.waSessions.some((s) => s.status !== 'connected');
+  const qrModalSession = qrModalSessionId
+    ? state.waSessions.find((s) => s.id === qrModalSessionId) || null
+    : null;
+
+  async function handleBannerConnect(sessionId: string) {
+    setQrModalSessionId(sessionId);
+    await handleConnectWaSession(sessionId);
+  }
 
   function navigateToSettings(tab: SettingsSubTab) {
     setSettingsTab(tab);
@@ -271,6 +285,15 @@ export function UrusChatApp() {
           method: 'POST',
           body: JSON.stringify(payload),
         }, 25000);
+        const convRes = await workerRequest<{ conversations: AppDataState['conversations'] }>(
+          workerUrl,
+          '/api/conversations',
+          { method: 'GET' },
+          5000
+        );
+        if (Array.isArray(convRes.conversations)) {
+          setState((prev) => ({ ...prev, conversations: convRes.conversations }));
+        }
       } catch {
         // already applied locally
       }
@@ -1269,40 +1292,6 @@ export function UrusChatApp() {
 
   return (
     <div className="flex h-dvh w-full max-w-full flex-col overflow-hidden bg-[#F3F4F6] text-[#111827]">
-      {/* OPTIONAL DISMISSIBLE ORANGE ALERT BANNER (PERSIS SOCIALCHAT) */}
-      {showAlertBanner && hasDisconnectedWa && (
-        <div className="relative z-30 flex shrink-0 flex-wrap items-center justify-center gap-2 bg-[#F59E0B] bg-gradient-to-r from-[#F97316] via-[#FB923C] to-[#F97316] px-8 py-1.5 text-xs text-[#111827]">
-          <div className="flex items-center gap-1.5 font-medium">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#111827]" />
-            <span>Ada whatsapp yang perlu dihubungkan ulang.</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveMenu('integrations')}
-              className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111827] shadow-xs hover:bg-gray-50 transition-colors"
-            >
-              Hubungkan Sekarang
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAlertBanner(false)}
-              className="rounded-md border border-[#111827]/60 bg-transparent px-2.5 py-1 text-[11px] font-medium text-[#111827] hover:bg-black/5 transition-colors"
-            >
-              Jangan tampilkan lagi
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowAlertBanner(false)}
-            aria-label="Tutup peringatan WhatsApp"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#111827]/80 hover:bg-black/10"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* TOP HEADER BAR (56px, FULL-WIDTH WHITE, PERSIS SOCIALCHAT) */}
       <header className="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-2 lg:px-0">
         {/* Left: Logo + Compose Button */}
@@ -1549,6 +1538,13 @@ export function UrusChatApp() {
         </div>
       </header>
 
+      <WaAccountBanner
+        sessions={state.waSessions}
+        selectedSessionId={waSessionFilter}
+        onSelectSession={setWaSessionFilter}
+        onConnect={(id) => void handleBannerConnect(id)}
+      />
+
       {/* BODY: SLIM WHITE LEFT ICON RAIL (64px) + MAIN VIEWPORT */}
       <div className="flex min-h-0 flex-1 w-full max-w-full overflow-hidden">
         {/* SLIM WHITE LEFT ICON RAIL (64px on Desktop) — 9 IKON PERSIS SOCIALCHAT */}
@@ -1689,6 +1685,7 @@ export function UrusChatApp() {
               onUpdateLead={handleUpdateLead}
               onGoToIntegrations={() => setActiveMenu('integrations')}
               onGoToAgents={() => navigateToSettings('agen')}
+              waSessionFilter={waSessionFilter}
             />
           )}
 
@@ -1835,6 +1832,37 @@ export function UrusChatApp() {
       {toast && (
         <div className="fixed bottom-16 lg:bottom-5 right-4 z-50 max-w-xs rounded-xl border border-[#BBF7D0] bg-[#111827] px-4 py-2.5 text-xs font-medium text-white shadow-xl">
           {toast}
+        </div>
+      )}
+
+      {qrModalSession && qrModalSession.status !== 'connected' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" data-testid="wa-qr-modal">
+          <div className="w-full max-w-sm rounded-2xl border border-[#BBF7D0] bg-white p-4 shadow-xl">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p className="text-sm font-bold text-[#111827]">Sambungkan WhatsApp</p>
+              <button
+                type="button"
+                onClick={() => setQrModalSessionId(null)}
+                className="rounded-lg px-2 py-1 text-xs text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                Tutup
+              </button>
+            </div>
+            {qrModalSession.qrDataUrl ? (
+              <img
+                src={qrModalSession.qrDataUrl}
+                alt={`QR ${qrModalSession.name}`}
+                className="mx-auto h-48 w-48 rounded-lg border border-[#E5E7EB] bg-white p-2"
+              />
+            ) : (
+              <p className="py-8 text-center text-xs text-[#6B7280]">
+                {workerOnline ? 'Menunggu QR Baileys...' : 'Aktifkan Worker 3894 untuk QR'}
+              </p>
+            )}
+            <p className="mt-3 text-xs text-[#374151]">
+              Buka WhatsApp di HP → Perangkat Tertaut → Tautkan Perangkat, lalu pindai QR ini.
+            </p>
+          </div>
         </div>
       )}
 

@@ -1,6 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  collectLidPnMappings,
+  contactDisplayName,
+  isLidJid,
+  isPhoneJid,
+  phoneFromJid,
+  resolveMessageIdentity,
+  shouldIgnoreChatJid,
+  timestampToIso,
+} from './wa-history.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +55,8 @@ export function createSeedData() {
     ],
     contacts: [],
     conversations: [],
+    historySync: {},
+    lidPhoneMap: {},
     pipelines: [
       {
         id: 'pipe-sales',
@@ -143,6 +155,8 @@ export function createStore(options = {}) {
         const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
         if (parsed && typeof parsed === 'object' && Array.isArray(parsed.conversations)) {
           state = parsed;
+          if (!state.historySync || typeof state.historySync !== 'object') state.historySync = {};
+          if (!state.lidPhoneMap || typeof state.lidPhoneMap !== 'object') state.lidPhoneMap = {};
           return state;
         }
       }
@@ -171,10 +185,12 @@ export function createStore(options = {}) {
     const channelId = String(filters.channelId || '');
     const labelId = String(filters.labelId || '');
     const agentId = String(filters.agentId || '');
+    const sessionId = String(filters.sessionId || '');
 
     return state.conversations
       .filter((conv) => {
         const contact = state.contacts.find((c) => c.id === conv.contactId);
+        if (sessionId && conv.waSessionId && conv.waSessionId !== sessionId) return false;
         if (tab === 'waiting' && !conv.waitingRoom) return false;
         if (tab === 'assigned' && !conv.assignedAgentId) return false;
         if (tab === 'unread' && !(conv.unreadCount > 0)) return false;
@@ -195,6 +211,12 @@ export function createStore(options = {}) {
         }
         return true;
       })
+      .map((conv) => ({
+        ...conv,
+        messages: [...(conv.messages || [])].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        ),
+      }))
       .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime());
   }
 
@@ -252,20 +274,30 @@ export function createStore(options = {}) {
     };
 
     conv.messages.push(msg);
-    if (!isInternal) {
+    conv.messages.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    const incomingTs = new Date(msg.createdAt).getTime();
+    const previousLastTs = new Date(conv.lastMessageAt || 0).getTime();
+    const isLatestOrNewer = !conv.lastMessageAt || incomingTs >= previousLastTs;
+    if (!isInternal && isLatestOrNewer) {
       conv.lastMessageAt = msg.createdAt;
       if (senderType === 'customer') {
-        conv.unreadCount = (conv.unreadCount || 0) + 1;
+        if (!payload.fromHistory) {
+          conv.unreadCount = (conv.unreadCount || 0) + 1;
+        }
         if (conv.status === 'resolved') conv.status = 'open';
         if (!conv.assignedAgentId) conv.waitingRoom = true;
       } else {
         conv.unreadCount = 0;
+        conv.waitingRoom = false;
       }
-      if (contact) {
+    }
+    if (!isInternal && contact) {
+      const contactTs = new Date(contact.lastActiveAt || 0).getTime();
+      if (!contact.lastActiveAt || incomingTs >= contactTs) {
         contact.lastActiveAt = msg.createdAt;
       }
     }
-    save();
+    if (!payload.skipSave) save();
     return { conversation: conv, message: msg };
   }
 
@@ -290,21 +322,77 @@ export function createStore(options = {}) {
     return state.contacts.find((c) => phonesMatch(c.phone, phone)) || null;
   }
 
-  function findMessageByWaId(waMessageId) {
+  function findContactByLid(lid) {
+    const key = String(lid || '');
+    if (!key) return null;
+    return state.contacts.find((c) => c.lid === key || c.waJid === key) || null;
+  }
+
+  function rememberLidPhone(lid, phone) {
+    const lidKey = String(lid || '');
+    const digits = normalizePhoneDigits(phone);
+    if (!lidKey || !digits) return;
+    if (!state.lidPhoneMap) state.lidPhoneMap = {};
+    state.lidPhoneMap[lidKey] = `+${digits}`;
+  }
+
+  function mergeContacts(primary, secondary) {
+    if (!primary || !secondary || primary.id === secondary.id) return primary;
+    if (!primary.phone && secondary.phone) primary.phone = secondary.phone;
+    if (!primary.lid && secondary.lid) primary.lid = secondary.lid;
+    if (!primary.waJid && secondary.waJid) primary.waJid = secondary.waJid;
+    if ((!primary.name || primary.name === primary.phone || primary.name === 'Pelanggan WA') && secondary.name) {
+      primary.name = secondary.name;
+    }
+    for (const conv of state.conversations) {
+      if (conv.contactId === secondary.id) conv.contactId = primary.id;
+    }
+    const idx = state.contacts.findIndex((c) => c.id === secondary.id);
+    if (idx !== -1) state.contacts.splice(idx, 1);
+    return primary;
+  }
+
+  function jidsReferToSameChat(a, b, contactId) {
+    const left = String(a || '');
+    const right = String(b || '');
+    if (!left || !right || left === right) return true;
+    const contact = contactId ? state.contacts.find((c) => c.id === contactId) : null;
+    if (contact) {
+      const ids = [contact.lid, contact.waJid, contact.phone ? `${normalizePhoneDigits(contact.phone)}@s.whatsapp.net` : ''].filter(Boolean);
+      if (ids.includes(left) && ids.includes(right)) return true;
+    }
+    const map = state.lidPhoneMap || {};
+    const phoneOf = (jid) => {
+      if (isPhoneJid(jid)) return phoneFromJid(jid);
+      return map[jid] || '';
+    };
+    const phoneA = phoneOf(left);
+    const phoneB = phoneOf(right);
+    return Boolean(phoneA && phoneB && phonesMatch(phoneA, phoneB));
+  }
+
+  function findMessageByWaId(waMessageId, scope = {}) {
     const id = String(waMessageId || '');
     if (!id) return null;
     for (const conv of state.conversations) {
+      if (scope.sessionId && conv.waSessionId && conv.waSessionId !== scope.sessionId) continue;
+      if (scope.remoteJid && conv.remoteJid && conv.remoteJid !== scope.remoteJid && !jidsReferToSameChat(conv.remoteJid, scope.remoteJid, conv.contactId)) {
+        continue;
+      }
       const message = (conv.messages || []).find((m) => m.waMessageId === id);
       if (message) return { conversation: conv, message };
     }
     return null;
   }
 
-  function findWhatsAppConversation(contactId) {
+  function findWhatsAppConversation(contactId, sessionId) {
     return (
-      state.conversations.find(
-        (c) => c.contactId === contactId && (c.channelType === 'whatsapp' || c.channelId === 'ch-wa-1')
-      ) || null
+      state.conversations.find((c) => {
+        if (c.contactId !== contactId) return false;
+        if (!(c.channelType === 'whatsapp' || c.channelId === 'ch-wa-1')) return false;
+        if (sessionId && c.waSessionId && c.waSessionId !== sessionId) return false;
+        return true;
+      }) || null
     );
   }
 
@@ -314,6 +402,7 @@ export function createStore(options = {}) {
     const msg = (conv.messages || []).find((m) => m.id === messageId);
     if (!msg) return null;
     msg.deliveredViaBaileys = Boolean(delivery.deliveredViaBaileys);
+    if (delivery.waMessageId) msg.waMessageId = String(delivery.waMessageId);
     if (delivery.deliveredViaBaileys) {
       msg.status = 'sent';
       delete msg.deliveryError;
@@ -324,40 +413,96 @@ export function createStore(options = {}) {
     return { conversation: conv, message: msg };
   }
 
+  function upsertWaContact(payload = {}, options = {}) {
+    const identity = resolveMessageIdentity(
+      {
+        key: {
+          remoteJid: payload.remoteJid || payload.lid || payload.waJid || '',
+          senderPn: payload.phone || payload.jid || '',
+          senderLid: payload.lid || '',
+        },
+      },
+      state.lidPhoneMap || {}
+    );
+    const phoneDigits = normalizePhoneDigits(payload.phone || identity.phone);
+    const phone = phoneDigits ? `+${phoneDigits}` : '';
+    const lid = String(payload.lid || identity.lid || '');
+    const waJid = String(payload.waJid || payload.jid || identity.waJid || '');
+    if (lid && phone) rememberLidPhone(lid, phone);
+
+    let contact =
+      (phone && findContactByPhone(phone)) ||
+      (lid && findContactByLid(lid)) ||
+      (waJid && state.contacts.find((c) => c.waJid === waJid)) ||
+      null;
+    const lidContact = lid ? findContactByLid(lid) : null;
+    const phoneContact = phone ? findContactByPhone(phone) : null;
+    if (lidContact && phoneContact && lidContact.id !== phoneContact.id) {
+      contact = mergeContacts(phoneContact, lidContact);
+    }
+
+    const channel =
+      state.channels.find((c) => c.type === 'whatsapp') ||
+      state.channels[0] || { id: 'ch-wa-1', type: 'whatsapp' };
+    const name = contactDisplayName(
+      { name: payload.name || payload.pushName || payload.notify },
+      phone || lid || 'Pelanggan WA'
+    );
+
+    if (!contact) {
+      if (!phone && !lid && !waJid && !payload.remoteJid) return null;
+      contact = createContact({
+        name,
+        phone: phone || lid || waJid || String(payload.remoteJid || ''),
+        channelId: channel.id,
+        channelType: 'whatsapp',
+      });
+    } else if (name && (!contact.name || contact.name === contact.phone || contact.name === 'Pelanggan WA')) {
+      contact.name = name;
+    }
+    if (phone && (!contact.phone || isLidJid(contact.phone))) contact.phone = phone;
+    if (lid) contact.lid = lid;
+    if (waJid) contact.waJid = waJid;
+    if (!options.skipSave) save();
+    return contact;
+  }
+
   function receiveIncomingWaMessage(payload = {}) {
     const waMessageId = String(payload.waMessageId || '').trim();
+    const remoteJid = String(payload.remoteJid || '');
+    if (shouldIgnoreChatJid(remoteJid) && remoteJid) return null;
     if (waMessageId) {
-      const existing = findMessageByWaId(waMessageId);
+      const existing = findMessageByWaId(waMessageId, {
+        sessionId: payload.sessionId,
+        remoteJid,
+      });
       if (existing) {
         return { ...existing, duplicate: true };
       }
     }
 
-    const phoneRaw = String(payload.phone || '').trim();
-    const phoneDigits = normalizePhoneDigits(phoneRaw);
-    const phone = phoneDigits ? `+${phoneDigits}` : phoneRaw;
-    if (!phone && !payload.remoteJid) return null;
+    const fromHistory = Boolean(payload.fromHistory);
+
+    const contact = upsertWaContact(
+      {
+        phone: payload.phone,
+        lid: payload.lid,
+        waJid: payload.waJid,
+        remoteJid,
+        pushName: payload.pushName,
+        name: payload.pushName,
+      },
+      { skipSave: true }
+    );
+    if (!contact) return null;
 
     const channel =
       state.channels.find((c) => c.type === 'whatsapp') ||
       state.channels[0] || { id: 'ch-wa-1', type: 'whatsapp' };
 
-    let contact = phone ? findContactByPhone(phone) : null;
-    if (!contact) {
-      contact = createContact({
-        name: String(payload.pushName || phone || 'Pelanggan WA').trim(),
-        phone: phone || String(payload.remoteJid || ''),
-        channelId: channel.id,
-        channelType: 'whatsapp',
-      });
-    } else if (payload.pushName && (!contact.name || contact.name === contact.phone || contact.name === 'Pelanggan WA')) {
-      contact.name = String(payload.pushName).trim();
-      save();
-    }
-
-    let conv = findWhatsAppConversation(contact.id);
+    let conv = findWhatsAppConversation(contact.id, payload.sessionId);
     if (!conv) {
-      const now = new Date().toISOString();
+      const stamp = payload.timestamp || new Date().toISOString();
       conv = {
         id: makeId('conv'),
         contactId: contact.id,
@@ -365,29 +510,270 @@ export function createStore(options = {}) {
         channelType: 'whatsapp',
         status: 'open',
         assignedAgentId: null,
-        waitingRoom: true,
+        waitingRoom: !payload.fromMe,
         unreadCount: 0,
         labelIds: [...(contact.labelIds || [])],
-        lastMessageAt: now,
+        lastMessageAt: stamp,
         messages: [],
+        waSessionId: payload.sessionId || null,
+        remoteJid: remoteJid || contact.waJid || contact.lid || '',
       };
       state.conversations.unshift(conv);
-      save();
+    } else {
+      if (payload.sessionId && !conv.waSessionId) conv.waSessionId = payload.sessionId;
+      const phoneJid = payload.waJid || (payload.phone ? `${normalizePhoneDigits(payload.phone)}@s.whatsapp.net` : '');
+      if (phoneJid) conv.remoteJid = phoneJid;
+      else if (remoteJid && !conv.remoteJid) conv.remoteJid = remoteJid;
     }
 
+    const fromMe = Boolean(payload.fromMe);
     const result = addMessage(conv.id, {
-      senderType: 'customer',
-      senderName: contact.name,
+      senderType: fromMe ? 'agent' : 'customer',
+      senderName: fromMe ? payload.senderName || 'WhatsApp HP' : contact.name,
       text: payload.text,
       type: payload.type || 'text',
       waMessageId: waMessageId || undefined,
       createdAt: payload.timestamp,
+      fromHistory,
+      skipSave: true,
     });
+    if (result && payload.unreadCount != null && fromHistory) {
+      const latestTs = new Date(result.conversation.lastMessageAt || 0).getTime();
+      const msgTs = new Date(payload.timestamp || 0).getTime();
+      if (!Number.isFinite(msgTs) || msgTs >= latestTs) {
+        result.conversation.unreadCount = Math.max(0, Number(payload.unreadCount) || 0);
+      }
+    }
+    if (!payload.skipSave) save();
     if (result) {
-      const triggered = evaluateIncomingAutomations(result.conversation, payload.text);
+      const liveIncoming = !fromHistory && !fromMe && payload.source !== 'append';
+      const triggered = liveIncoming ? evaluateIncomingAutomations(result.conversation, payload.text) : [];
+      if (!payload.skipSave) save();
       return { ...result, triggeredAutomations: triggered, duplicate: false };
     }
     return result;
+  }
+
+  function ingestMessagingHistory(sessionId, payload = {}) {
+    const stats = { contacts: 0, chats: 0, messages: 0, skipped: 0, mappings: 0 };
+    for (const mapping of collectLidPnMappings(payload)) {
+      applyPhoneNumberShare(mapping);
+      stats.mappings += 1;
+    }
+    for (const contact of payload.contacts || []) {
+      const jid = String(contact.id || contact.jid || '');
+      if (shouldIgnoreChatJid(jid) && jid) {
+        stats.skipped += 1;
+        continue;
+      }
+      const saved = upsertWaContact(
+        {
+          remoteJid: jid,
+          jid: contact.jid || (isPhoneJid(jid) ? jid : ''),
+          lid: contact.lid || (isLidJid(jid) ? jid : ''),
+          phone: contact.jid ? phoneFromJid(contact.jid) : isPhoneJid(jid) ? phoneFromJid(jid) : '',
+          name: contact.name,
+          notify: contact.notify,
+          pushName: contact.notify || contact.name,
+        },
+        { skipSave: true }
+      );
+      if (saved) stats.contacts += 1;
+    }
+
+    for (const chat of payload.chats || []) {
+      const jid = String(chat.id || '');
+      if (shouldIgnoreChatJid(jid)) {
+        stats.skipped += 1;
+        continue;
+      }
+      const contact = upsertWaContact(
+        {
+          remoteJid: jid,
+          lid: chat.lidJid || (isLidJid(jid) ? jid : ''),
+          waJid: chat.pnJid || (isPhoneJid(jid) ? jid : ''),
+          phone: chat.pnJid ? phoneFromJid(chat.pnJid) : isPhoneJid(jid) ? phoneFromJid(jid) : '',
+          name: chat.name,
+        },
+        { skipSave: true }
+      );
+      if (!contact) continue;
+      let conv = findWhatsAppConversation(contact.id, sessionId);
+      if (!conv) {
+        conv = {
+          id: makeId('conv'),
+          contactId: contact.id,
+          channelId: (state.channels.find((c) => c.type === 'whatsapp') || {}).id || 'ch-wa-1',
+          channelType: 'whatsapp',
+          status: 'open',
+          assignedAgentId: null,
+          waitingRoom: false,
+          unreadCount: Math.max(0, Number(chat.unreadCount) || 0),
+          labelIds: [...(contact.labelIds || [])],
+          lastMessageAt: timestampToIso(chat.conversationTimestamp || chat.lastMessageRecvTimestamp, new Date().toISOString()),
+          messages: [],
+          waSessionId: sessionId,
+          remoteJid: jid,
+        };
+        state.conversations.unshift(conv);
+      } else {
+        conv.waSessionId = conv.waSessionId || sessionId;
+        conv.remoteJid = conv.remoteJid || jid;
+        if (chat.unreadCount != null) {
+          const chatTs = timestampToIso(chat.conversationTimestamp || chat.lastMessageRecvTimestamp, '');
+          if (!chatTs || new Date(chatTs).getTime() >= new Date(conv.lastMessageAt || 0).getTime()) {
+            conv.unreadCount = Math.max(0, Number(chat.unreadCount) || 0);
+          }
+        }
+      }
+      stats.chats += 1;
+    }
+
+    const historyMessages = [...(payload.messages || [])].sort(
+      (a, b) => (Number(a.messageTimestamp) || 0) - (Number(b.messageTimestamp) || 0)
+    );
+    for (const msg of historyMessages) {
+      const remoteJid = String(msg?.key?.remoteJid || '');
+      if (shouldIgnoreChatJid(remoteJid)) {
+        stats.skipped += 1;
+        continue;
+      }
+      if (msg.message?.protocolMessage || msg.message?.reactionMessage) {
+        stats.skipped += 1;
+        continue;
+      }
+      const text = payload.extractText ? payload.extractText(msg.message) : '';
+      if (!text) {
+        stats.skipped += 1;
+        continue;
+      }
+      const identity = resolveMessageIdentity(msg, state.lidPhoneMap || {});
+      const result = receiveIncomingWaMessage({
+        sessionId,
+        phone: identity.phone,
+        lid: identity.lid,
+        waJid: identity.waJid,
+        remoteJid,
+        pushName: msg.pushName || identity.phone || 'Pelanggan WA',
+        text,
+        waMessageId: msg.key?.id || '',
+        timestamp: timestampToIso(msg.messageTimestamp),
+        fromMe: Boolean(msg.key?.fromMe),
+        fromHistory: true,
+        source: 'history',
+        skipSave: true,
+      });
+      if (result && !result.duplicate) stats.messages += 1;
+    }
+
+    for (const conv of state.conversations) {
+      conv.messages = [...(conv.messages || [])].sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+      const last = [...conv.messages].reverse().find((m) => !m.isInternal);
+      if (last) {
+        conv.lastMessageAt = last.createdAt;
+        if (last.senderType === 'agent') conv.waitingRoom = false;
+      }
+    }
+
+    save();
+    return stats;
+  }
+
+  function applyPhoneNumberShare({ lid, jid }) {
+    if (!lid || !jid) return null;
+    rememberLidPhone(lid, phoneFromJid(jid));
+    return upsertWaContact({
+      lid,
+      jid,
+      waJid: jid,
+      phone: phoneFromJid(jid),
+      remoteJid: jid,
+    });
+  }
+
+  function getHistorySyncStatus(sessionId) {
+    if (!state.historySync) state.historySync = {};
+    if (sessionId) return state.historySync[sessionId] || null;
+    return state.historySync;
+  }
+
+  function setHistorySyncStatus(sessionId, patch = {}) {
+    if (!state.historySync) state.historySync = {};
+    const prev = state.historySync[sessionId] || {
+      sessionId,
+      status: 'idle',
+      contacts: 0,
+      chats: 0,
+      messages: 0,
+    };
+    state.historySync[sessionId] = {
+      ...prev,
+      ...patch,
+      sessionId,
+      updatedAt: new Date().toISOString(),
+    };
+    save();
+    return state.historySync[sessionId];
+  }
+
+  function isHistoryStoreEmpty(sessionId) {
+    const conversations = state.conversations.filter((c) => {
+      if (!(c.channelType === 'whatsapp' || c.channelId === 'ch-wa-1')) return false;
+      if (sessionId && c.waSessionId && c.waSessionId !== sessionId) return false;
+      return true;
+    });
+    const contacts = state.contacts.filter((c) => !c.channelType || c.channelType === 'whatsapp');
+    return conversations.length === 0 && contacts.length === 0;
+  }
+
+  function listHistoryChats(sessionId) {
+    const chats = state.conversations
+      .filter((c) => c.channelType === 'whatsapp' && (!sessionId || !c.waSessionId || c.waSessionId === sessionId))
+      .map((c) => {
+        const messages = [...(c.messages || [])].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+        const oldest = messages.find((m) => m.waMessageId);
+        const contact = state.contacts.find((item) => item.id === c.contactId);
+        const phoneJid = contact?.waJid || (contact?.phone ? `${normalizePhoneDigits(contact.phone)}@s.whatsapp.net` : '');
+        return {
+          conversationId: c.id,
+          contactId: c.contactId,
+          sessionId: c.waSessionId || sessionId,
+          remoteJid: phoneJid || c.remoteJid || contact?.lid || '',
+          oldestMessageId: oldest?.waMessageId || '',
+          oldestFromMe: oldest?.senderType === 'agent',
+          oldestTimestampMs: oldest ? new Date(oldest.createdAt).getTime() : Date.now(),
+          messageCount: messages.length,
+          kind: 'conversation',
+        };
+      })
+      .filter((c) => c.remoteJid);
+
+    const coveredContacts = new Set(chats.map((c) => c.contactId).filter(Boolean));
+    const seenJids = new Set(chats.map((c) => c.remoteJid));
+    for (const contact of state.contacts) {
+      if (contact.channelType && contact.channelType !== 'whatsapp') continue;
+      if (coveredContacts.has(contact.id)) continue;
+      const digits = normalizePhoneDigits(contact.phone);
+      const remoteJid = contact.waJid || (digits ? `${digits}@s.whatsapp.net` : '') || contact.lid || '';
+      if (!remoteJid || seenJids.has(remoteJid) || shouldIgnoreChatJid(remoteJid)) continue;
+      seenJids.add(remoteJid);
+      chats.push({
+        conversationId: null,
+        contactId: contact.id,
+        sessionId: sessionId || null,
+        remoteJid,
+        oldestMessageId: '',
+        oldestFromMe: false,
+        oldestTimestampMs: Date.now(),
+        messageCount: 0,
+        kind: 'contact',
+      });
+    }
+    return chats;
   }
 
   function evaluateIncomingAutomations(conv, incomingText) {
@@ -1148,6 +1534,13 @@ export function createStore(options = {}) {
     addMessage,
     markMessageDelivery,
     receiveIncomingWaMessage,
+    upsertWaContact,
+    ingestMessagingHistory,
+    applyPhoneNumberShare,
+    getHistorySyncStatus,
+    setHistorySyncStatus,
+    listHistoryChats,
+    isHistoryStoreEmpty,
     findContactByPhone,
     evaluateIncomingAutomations,
     listContacts,

@@ -7,6 +7,7 @@ import {
   computeReportsFromState,
   filterConversations,
   formatRupiah,
+  formatWibConnectedSince,
   formatWibDateShort,
   formatWibTime,
   generateLocalAiSuggestion,
@@ -34,6 +35,12 @@ test('2. Filter Kotak Masuk bekerja untuk waitingRoom, resolved, saluran, label,
   assert.ok(waiting.length >= 2);
   assert.ok(waiting.every((c) => c.waitingRoom === true));
 
+  const bySession = filterConversations(
+    state.conversations.map((c, i) => ({ ...c, waSessionId: i === 0 ? 'wa-a' : 'wa-b' })),
+    state.contacts,
+    { sessionId: 'wa-a' }
+  );
+  assert.equal(bySession.length, 1);
   const resolved = filterConversations(state.conversations, state.contacts, { tab: 'resolved' });
   assert.ok(resolved.length >= 1);
   assert.ok(resolved.every((c) => c.status === 'resolved'));
@@ -119,6 +126,7 @@ test('9. Seed state dan formatter WIB/Rupiah deterministik untuk mencegah React 
   assert.equal(s1.conversations[0].lastMessageAt, '2026-12-25T04:15:00.000Z');
   assert.equal(formatWibTime('2026-12-25T04:27:00.000Z'), '11:27 WIB');
   assert.equal(formatWibDateShort('2026-12-25T04:27:00.000Z'), '25 Des, 11:27 WIB');
+  assert.equal(formatWibConnectedSince('2026-12-29T01:50:00.000Z'), '29 Des 2026, 08.50 WIB');
   assert.equal(formatWibTime('invalid-date'), '-');
   assert.equal(formatWibDateShort('invalid-date'), '-');
   assert.equal(formatRupiah(6750000), 'Rp 6.750.000');

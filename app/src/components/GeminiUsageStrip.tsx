@@ -10,7 +10,6 @@ import {
   formatCount,
   formatIdr,
   formatSince,
-  readCachedUsage,
   writeCachedUsage,
   type GeminiBillingStatus,
   type GeminiUsage,
@@ -34,30 +33,24 @@ export function GeminiUsageStrip({
 }) {
   const [usage, setUsage] = useState<GeminiUsage | null>(null);
   const [failed, setFailed] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const [fromCache, setFromCache] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const next = await workerRequest<GeminiUsage>(workerUrl, '/api/gemini/usage', { method: 'GET' }, 4000);
       if (!next.tokens || !next.bySource || !next.billing) throw new Error('jawaban tidak dikenal');
+      if (next.ok === false) throw new Error(next.error || 'catatan tidak terbaca');
       setUsage(next);
+      setCheckedAt(next.checkedAt || new Date().toISOString());
       writeCachedUsage(next);
-      setFromCache(false);
       setFailed(false);
     } catch {
-      const cached = readCachedUsage();
-      if (cached) {
-        setUsage(cached);
-        setFromCache(true);
-      }
       setFailed(true);
     }
   }, [workerUrl]);
 
   useEffect(() => {
-    const cached = readCachedUsage();
-    if (cached) setUsage(cached);
     let active = true;
     const tick = () => {
       if (!active) return;
@@ -65,7 +58,7 @@ export function GeminiUsageStrip({
       void load();
     };
     tick();
-    const timer = window.setInterval(tick, 15_000);
+    const timer = window.setInterval(tick, 10_000);
     const onVis = () => {
       if (document.visibilityState === 'visible') tick();
     };
@@ -112,7 +105,7 @@ export function GeminiUsageStrip({
       {!usage ? (
         <p className="break-words text-xs leading-snug text-[#166534]">
           {failed
-            ? 'API Gemini: gratis. Catatan token worker belum tersedia.'
+            ? 'Data pemakaian token tidak dapat diperbarui.'
             : 'Memuat pemakaian token Gemini...'}
         </p>
       ) : (
@@ -138,10 +131,18 @@ export function GeminiUsageStrip({
             </p>
           )}
           <p className="mt-0.5 break-words text-[11px] leading-snug text-[#166534]">
-            {usage.updatedAt ? `Diperbarui ${formatSince(usage.updatedAt)}` : 'Pencatatan sudah dimulai, belum ada panggilan tercatat'}
+            {failed
+              ? 'Data tidak dapat diperbarui'
+              : checkedAt
+                ? `Diperbarui ${formatSince(checkedAt)}`
+                : 'Pencatatan sudah dimulai, belum ada panggilan tercatat'}
             {` · hari ini ${formatCount(usage.today.tokens.total)} token`}
-            {fromCache ? ' · angka terakhir tersimpan' : ''}
           </p>
+          {(usage.lastUsageAt || usage.updatedAt) && (
+            <p className="mt-0.5 break-words text-[11px] leading-snug text-[#166534]">
+              Pemakaian terakhir {formatSince(usage.lastUsageAt || usage.updatedAt || '')}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
