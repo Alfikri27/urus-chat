@@ -296,7 +296,7 @@ export function AutomationsModule({
                     <ArrowRight className="h-4 w-4" />
                   </button>
                   <span className="text-xs text-[#6B7280]">
-                    Terintegrasi penuh di paket <strong className="text-[#16A34A]">Urus Chat Pro</strong>
+                    Urus AI siap dipakai di workspace pribadi ini.
                   </span>
                 </div>
 

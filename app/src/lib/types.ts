@@ -60,6 +60,11 @@ export interface WaSession {
   qrDataUrl?: string | null;
   lastError?: string | null;
   updatedAt: string;
+  profileName?: string;
+  profilePicUrl?: string | null;
+  connectedSince?: string | null;
+  online?: boolean;
+  workerPort?: number;
 }
 
 export interface Contact {
@@ -126,6 +131,9 @@ export interface ChatMessage {
   status: 'sent' | 'delivered' | 'read';
   isInternal: boolean;
   createdAt: string;
+  waMessageId?: string;
+  deliveredViaBaileys?: boolean;
+  deliveryError?: string;
 }
 
 export interface Conversation {

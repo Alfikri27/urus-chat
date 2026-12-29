@@ -7,7 +7,6 @@ import {
   Check,
   ChevronRight,
   Clock,
-  CreditCard,
   Edit3,
   KeyRound,
   MessageSquare,
@@ -504,84 +503,11 @@ export function SettingsModule({
         {/* 3. PAKET & PEMBAYARAN */}
         {activeTab === 'paket' && (
           <div className="mx-auto max-w-4xl space-y-4">
-            <div className="rounded-xl border border-[#BBF7D0] bg-gradient-to-r from-[#F0FDF4] to-white p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-              <div className="space-y-1">
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#16A34A] px-2.5 py-0.5 text-[10px] font-bold text-white">
-                  PAKET AKTIF
-                </span>
-                <h3 className="text-lg font-bold text-[#111827]">Urus Chat Business Pro</h3>
-                <p className="text-xs text-[#4B5563]">
-                  Berlaku hingga 25 Januari 2027 · Kuota 10 Channel Omnichannel · Unlimited Agen & Broadcast
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onConfirm({
-                    title: 'Perpanjang Paket Urus Chat',
-                    message: 'Buat tagihan perpanjangan Paket Urus Chat Business Pro (Rp 499.000/bulan)?',
-                    confirmLabel: 'Buat Tagihan',
-                    onConfirm: () => undefined,
-                  })
-                }
-                className="rounded-lg bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15803D]"
-              >
-                Perpanjang Paket
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {[
-                { label: 'Channel Terhubung', val: `${state.channels.length} / 10`, pct: (state.channels.length / 10) * 100 },
-                { label: 'Agen Aktif', val: `${state.agents.length} / 25`, pct: (state.agents.length / 25) * 100 },
-                { label: 'Kontak Tersimpan', val: `${state.contacts.length} / 50.000`, pct: 12 },
-              ].map((q) => (
-                <div key={q.label} className="rounded-xl border border-[#E5E7EB] bg-white p-4 space-y-2">
-                  <div className="text-xs text-[#6B7280]">{q.label}</div>
-                  <div className="text-base font-bold text-[#111827]">{q.val}</div>
-                  <div className="h-1.5 w-full rounded-full bg-[#F3F4F6] overflow-hidden">
-                    <div className="h-full rounded-full bg-[#16A34A]" style={{ width: `${Math.min(100, q.pct)}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="rounded-xl border border-[#E5E7EB] bg-white overflow-hidden">
-              <div className="flex items-center gap-2 border-b border-[#E5E7EB] px-5 py-3.5">
-                <CreditCard className="h-4 w-4 text-[#16A34A]" />
-                <span className="text-xs font-bold text-[#111827]">Riwayat Pembayaran</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F9FAFB] text-[#6B7280] border-b border-[#E5E7EB]">
-                    <tr>
-                      <th className="px-4 py-2.5 font-semibold">No. Invoice</th>
-                      <th className="px-4 py-2.5 font-semibold">Tanggal</th>
-                      <th className="px-4 py-2.5 font-semibold">Paket</th>
-                      <th className="px-4 py-2.5 font-semibold">Nominal</th>
-                      <th className="px-4 py-2.5 font-semibold">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
-                    {[
-                      { inv: 'INV-UC-202612', date: '25 Des 2026', plan: 'Business Pro (Bulanan)', amount: 'Rp 499.000', status: 'Lunas' },
-                      { inv: 'INV-UC-202611', date: '25 Nov 2026', plan: 'Business Pro (Bulanan)', amount: 'Rp 499.000', status: 'Lunas' },
-                    ].map((row) => (
-                      <tr key={row.inv}>
-                        <td className="px-4 py-3 font-mono font-semibold text-[#111827]">{row.inv}</td>
-                        <td className="px-4 py-3 text-[#4B5563]">{row.date}</td>
-                        <td className="px-4 py-3 text-[#111827]">{row.plan}</td>
-                        <td className="px-4 py-3 font-semibold text-[#111827]">{row.amount}</td>
-                        <td className="px-4 py-3">
-                          <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[10px] font-bold text-[#15803D]">
-                            {row.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            <div className="rounded-xl border border-[#BBF7D0] bg-gradient-to-r from-[#F0FDF4] to-white p-5 sm:p-6">
+              <h3 className="text-lg font-bold text-[#111827]">Aplikasi pribadi — tanpa batas paket</h3>
+              <p className="mt-2 text-xs text-[#4B5563] leading-relaxed">
+                Urus Chat dipakai secara pribadi. Tidak ada kuota channel, batas agen, maupun tagihan paket.
+              </p>
             </div>
           </div>
         )}

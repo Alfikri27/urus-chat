@@ -156,6 +156,46 @@ export function UrusChatApp() {
     return () => clearInterval(timer);
   }, [workerOnline, workerUrl]);
 
+  // Poll percakapan dan kontak agar pesan WA masuk muncul tanpa refresh.
+  useEffect(() => {
+    if (!workerOnline) return;
+    const timer = setInterval(async () => {
+      try {
+        const [convRes, contactRes] = await Promise.all([
+          workerRequest<{ conversations: AppDataState['conversations'] }>(workerUrl, '/api/conversations', { method: 'GET' }, 5000),
+          workerRequest<{ contacts: AppDataState['contacts'] }>(workerUrl, '/api/contacts', { method: 'GET' }, 5000),
+        ]);
+        setState((prev) => ({
+          ...prev,
+          conversations: Array.isArray(convRes.conversations)
+            ? convRes.conversations.map((c) =>
+                c.id === selectedConvId ? { ...c, unreadCount: 0 } : c
+              )
+            : prev.conversations,
+          contacts: Array.isArray(contactRes.contacts)
+            ? contactRes.contacts.map((c) => ({
+                ...c,
+                alamat: c.alamat ?? '',
+                tanggalLahir: c.tanggalLahir ?? '',
+                perusahaan: c.perusahaan ?? '',
+                jabatan: c.jabatan ?? '',
+              }))
+            : prev.contacts,
+        }));
+        const selected = convRes.conversations?.find((c) => c.id === selectedConvId);
+        if (selected && selected.unreadCount > 0 && selectedConvId) {
+          void workerRequest(workerUrl, `/api/conversations/${selectedConvId}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ markRead: true }),
+          }).catch(() => undefined);
+        }
+      } catch {
+        // abaikan gangguan sesaat
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [workerOnline, workerUrl, selectedConvId]);
+
   const totalUnread = state.conversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
   const hasDisconnectedWa = state.waSessions.some((s) => s.status !== 'connected');
 
@@ -230,7 +270,7 @@ export function UrusChatApp() {
         await workerRequest(workerUrl, `/api/conversations/${convId}/messages`, {
           method: 'POST',
           body: JSON.stringify(payload),
-        });
+        }, 25000);
       } catch {
         // already applied locally
       }
@@ -1083,7 +1123,13 @@ export function UrusChatApp() {
           ...prev,
           waSessions: prev.waSessions.map((s) => (s.id === id ? res.session : s)),
         }));
-        showToast('Memulai sesi WhatsApp Baileys — siapkan scan QR.');
+        showToast(
+          res.session.status === 'connected'
+            ? 'WhatsApp sudah terhubung.'
+            : res.session.status === 'qr'
+              ? 'QR WhatsApp siap dipindai.'
+              : 'Memulai sesi WhatsApp Baileys — siapkan scan QR.'
+        );
         return;
       } catch {
         // fallback local

@@ -2,7 +2,6 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  Activity,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -523,10 +522,9 @@ export function TemplatesModule({
 
       {/* TAB 4: HEALTH STATUS */}
       {activeTab === 'health' && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {[
             { title: 'Quality Rating', value: 'HIGH (Hijau)', desc: 'Reputasi nomor sangat baik di Meta.', icon: CheckCircle2 },
-            { title: 'Messaging Limit Tier', value: '10.000 / 24 jam', desc: 'Kapasitas pengiriman harian aktif.', icon: Activity },
             { title: 'Webhook Latency', value: '124 ms', desc: 'Uptime 99.98% pada Worker Urus Chat.', icon: ShieldCheck },
           ].map((item) => {
             const Icon = item.icon;

@@ -83,6 +83,21 @@ export function createAppServer(options = {}) {
 
   waManager.syncFromStoreSessions(store.getState().waSessions);
 
+  function waSessionHandlers() {
+    return {
+      onStatusChange: (sid, st) => {
+        store.updateWaSession(sid, { status: st.status, phone: st.phone });
+      },
+      onIncomingMessage: async (payload) => {
+        store.receiveIncomingWaMessage(payload);
+      },
+    };
+  }
+
+  if (options.startJobs || options.restoreWaSessions) {
+    void waManager.restoreSessions?.(store.getState().waSessions, waSessionHandlers());
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       if (req.method === 'OPTIONS') {
@@ -159,6 +174,29 @@ export function createAppServer(options = {}) {
         const body = await readJsonBody(req);
         const result = store.addMessage(id, body);
         if (!result) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan' });
+
+        const isInternal = Boolean(body.isInternal);
+        const conv = result.conversation;
+        if (!isInternal && conv.channelType === 'whatsapp' && String(body.text || result.message.text || '').trim()) {
+          const contact = store.getState().contacts.find((c) => c.id === conv.contactId);
+          const sessions = waManager.listSessions(store.getState().waSessions);
+          const connected = sessions.find((s) => s.status === 'connected');
+          let delivery = { deliveredViaBaileys: false, reason: 'session-not-connected' };
+          if (connected && contact?.phone) {
+            try {
+              delivery = await waManager.sendTextMessage(
+                connected.id,
+                contact.phone,
+                String(body.text || result.message.text || '').trim()
+              );
+            } catch (err) {
+              delivery = { deliveredViaBaileys: false, reason: err?.message || 'send-failed' };
+            }
+          }
+          const marked = store.markMessageDelivery(id, result.message.id, delivery);
+          return sendJson(res, 201, marked || result);
+        }
+
         return sendJson(res, 201, result);
       }
 
@@ -519,11 +557,7 @@ export function createAppServer(options = {}) {
         if (!session) return sendJson(res, 404, { error: 'Perangkat WA tidak ditemukan' });
 
         if (action === 'connect') {
-          const runtime = await waManager.startSession(session, {
-            onStatusChange: (sid, st) => {
-              store.updateWaSession(sid, { status: st.status, phone: st.phone });
-            },
-          });
+          const runtime = await waManager.startSession(session, waSessionHandlers());
           return sendJson(res, 200, { session: runtime });
         }
         const runtime = await waManager.disconnectSession(id, { removeAuth: false });

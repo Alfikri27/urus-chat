@@ -12,10 +12,8 @@ import {
   QrCode,
   Save,
   Send,
-  ShoppingBag,
   Trash2,
   Unplug,
-  UserPlus,
   X,
 } from 'lucide-react';
 import type {
@@ -23,6 +21,7 @@ import type {
   ChannelCredentialsMap,
   ConfirmRequest,
 } from '@/lib/types';
+import { formatWibDateShort, getInitials } from '@/lib/mock-data';
 
 interface ChannelsModuleProps {
   state: AppDataState;
@@ -191,8 +190,6 @@ export function ChannelsModule({
     },
   ];
 
-  const totalIntegrations = cards.reduce((acc, c) => acc + c.count, 0);
-
   function handleAddDevice(e: React.FormEvent) {
     e.preventDefault();
     if (!newWaName.trim()) return;
@@ -253,7 +250,6 @@ export function ChannelsModule({
               </p>
             </div>
 
-            {/* TABS & LIMIT INTEGRASI BAR (PERSIS sc-08-integrasi.png) */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB]">
               <div className="flex items-center gap-6">
                 <button
@@ -278,26 +274,6 @@ export function ChannelsModule({
                 >
                   Integrasi App
                 </button>
-              </div>
-
-              <div className="flex items-center gap-2 pb-2">
-                <button
-                  type="button"
-                  title="Beli Tambahan Kuota Channel"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#BBF7D0] text-[#16A34A] hover:bg-[#F0FDF4]"
-                >
-                  <ShoppingBag className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  title="Undang Admin Integrasi"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#BBF7D0] text-[#16A34A] hover:bg-[#F0FDF4]"
-                >
-                  <UserPlus className="h-4 w-4" />
-                </button>
-                <span className="text-xs text-[#374151]">
-                  Limit Integrasi <strong>{totalIntegrations}/10</strong>
-                </span>
               </div>
             </div>
 
@@ -505,68 +481,121 @@ export function ChannelsModule({
                 </form>
 
                 <div className="space-y-2.5">
-                  {state.waSessions.map((session) => (
-                    <div
-                      key={session.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3.5"
-                    >
-                      <div>
-                        <div className="text-xs font-bold text-[#111827]">{session.name}</div>
-                        <div className="text-[11px] text-[#6B7280]">
-                          {session.phone || 'Belum terhubung'} · Status:{' '}
-                          <strong className="uppercase text-[#16A34A]">{session.status}</strong>
+                  {state.waSessions.map((session) => {
+                    const connected = session.status === 'connected';
+                    const displayName = session.profileName || session.name;
+                    return (
+                      <div
+                        key={session.id}
+                        className={`rounded-[12px] border p-3.5 ${
+                          connected
+                            ? 'border-[#BBF7D0] bg-[#F9FAFB]'
+                            : 'border-[#E5E7EB] bg-[#F9FAFB]'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="flex min-w-0 items-start gap-3">
+                            {connected ? (
+                              session.profilePicUrl ? (
+                                <img
+                                  src={session.profilePicUrl}
+                                  alt={displayName}
+                                  className="h-12 w-12 shrink-0 rounded-full object-cover border border-[#BBF7D0]"
+                                />
+                              ) : (
+                                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#DCFCE7] text-xs font-bold text-[#16A34A]">
+                                  {getInitials(displayName)}
+                                </div>
+                              )
+                            ) : null}
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <div className="text-xs font-bold text-[#111827]">{session.name}</div>
+                                {connected ? (
+                                  <span className="rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-bold text-[#16A34A]">
+                                    Terhubung
+                                  </span>
+                                ) : (
+                                  <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[10px] font-bold uppercase text-[#6B7280]">
+                                    {session.status}
+                                  </span>
+                                )}
+                              </div>
+                              {connected ? (
+                                <div className="space-y-0.5 text-[11px] text-[#4B5563]">
+                                  <div>Nama profil WA: {session.profileName || '-'}</div>
+                                  <div>Nomor WA: {session.phone || '-'}</div>
+                                  <div>
+                                    Tersambung sejak{' '}
+                                    {session.connectedSince ? formatWibDateShort(session.connectedSince) : '-'}
+                                  </div>
+                                  <div>Status: {session.online === false ? 'Offline' : 'Online'}</div>
+                                  <div>Worker Port {session.workerPort || 3894}</div>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-[#6B7280]">
+                                  {session.phone || 'Belum terhubung'}
+                                  {session.lastError ? (
+                                    <div className="mt-1 text-[#B91C1C]">{session.lastError}</div>
+                                  ) : null}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!connected ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setActiveQrSessionId(session.id);
+                                  await onConnectWaSession(session.id);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#15803D]"
+                              >
+                                <QrCode className="h-3.5 w-3.5" />
+                                Scan QR
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onConfirm({
+                                  title: 'Putus Koneksi WhatsApp',
+                                  message: `Putuskan sesi "${session.name}"? Anda perlu scan ulang QR untuk menghubungkan kembali.`,
+                                  confirmLabel: 'Putus',
+                                  variant: 'danger',
+                                  onConfirm: () => onDisconnectWaSession(session.id),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#374151]"
+                            >
+                              <Unplug className="h-3.5 w-3.5" />
+                              Putus
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onConfirm({
+                                  title: 'Hapus Perangkat WhatsApp',
+                                  message: `Hapus perangkat "${session.name}" secara permanen?`,
+                                  confirmLabel: 'Hapus',
+                                  variant: 'danger',
+                                  onConfirm: () => onDeleteWaSession(session.id),
+                                })
+                              }
+                              className="rounded-lg bg-red-50 p-1.5 text-red-600 hover:bg-red-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            setActiveQrSessionId(session.id);
-                            await onConnectWaSession(session.id);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#15803D]"
-                        >
-                          <QrCode className="h-3.5 w-3.5" />
-                          Scan QR
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onConfirm({
-                              title: 'Putus Koneksi WhatsApp',
-                              message: `Putuskan sesi "${session.name}"? Anda perlu scan ulang QR untuk menghubungkan kembali.`,
-                              confirmLabel: 'Putus',
-                              variant: 'danger',
-                              onConfirm: () => onDisconnectWaSession(session.id),
-                            })
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#374151]"
-                        >
-                          <Unplug className="h-3.5 w-3.5" />
-                          Putus
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onConfirm({
-                              title: 'Hapus Perangkat WhatsApp',
-                              message: `Hapus perangkat "${session.name}" secara permanen?`,
-                              confirmLabel: 'Hapus',
-                              variant: 'danger',
-                              onConfirm: () => onDeleteWaSession(session.id),
-                            })
-                          }
-                          className="rounded-lg bg-red-50 p-1.5 text-red-600 hover:bg-red-100"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
-                {activeQrSession && (
-                  <div className="flex flex-col sm:flex-row items-center gap-4 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] p-4">
+                {activeQrSession && activeQrSession.status !== 'connected' && (
+                  <div className="flex flex-col sm:flex-row items-center gap-4 rounded-[12px] border border-[#BBF7D0] bg-[#F0FDF4] p-4">
                     {activeQrSession.qrDataUrl ? (
                       <img
                         src={activeQrSession.qrDataUrl}
@@ -585,6 +614,9 @@ export function ChannelsModule({
                       <div className="font-bold text-[#111827]">Scan QR: {activeQrSession.name}</div>
                       <p>1. Buka WhatsApp di HP → Perangkat Tertaut → Tautkan Perangkat.</p>
                       <p>2. Arahkan kamera HP ke QR Code di samping.</p>
+                      {activeQrSession.lastError ? (
+                        <p className="text-[#B91C1C]">{activeQrSession.lastError}</p>
+                      ) : null}
                     </div>
                   </div>
                 )}

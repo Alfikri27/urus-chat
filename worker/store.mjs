@@ -244,7 +244,11 @@ export function createStore(options = {}) {
       templateName: payload.templateName || undefined,
       status: senderType === 'customer' ? 'delivered' : 'sent',
       isInternal,
-      createdAt: new Date().toISOString(),
+      createdAt: payload.createdAt || new Date().toISOString(),
+      ...(payload.waMessageId ? { waMessageId: String(payload.waMessageId) } : {}),
+      ...(payload.deliveredViaBaileys !== undefined
+        ? { deliveredViaBaileys: Boolean(payload.deliveredViaBaileys) }
+        : {}),
     };
 
     conv.messages.push(msg);
@@ -263,6 +267,127 @@ export function createStore(options = {}) {
     }
     save();
     return { conversation: conv, message: msg };
+  }
+
+  function digitsOnly(phone) {
+    return String(phone || '').replace(/\D/g, '');
+  }
+
+  function normalizePhoneDigits(phone) {
+    const digits = digitsOnly(phone);
+    if (!digits) return '';
+    if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+    return digits;
+  }
+
+  function phonesMatch(a, b) {
+    const na = normalizePhoneDigits(a);
+    const nb = normalizePhoneDigits(b);
+    return Boolean(na && nb && na === nb);
+  }
+
+  function findContactByPhone(phone) {
+    return state.contacts.find((c) => phonesMatch(c.phone, phone)) || null;
+  }
+
+  function findMessageByWaId(waMessageId) {
+    const id = String(waMessageId || '');
+    if (!id) return null;
+    for (const conv of state.conversations) {
+      const message = (conv.messages || []).find((m) => m.waMessageId === id);
+      if (message) return { conversation: conv, message };
+    }
+    return null;
+  }
+
+  function findWhatsAppConversation(contactId) {
+    return (
+      state.conversations.find(
+        (c) => c.contactId === contactId && (c.channelType === 'whatsapp' || c.channelId === 'ch-wa-1')
+      ) || null
+    );
+  }
+
+  function markMessageDelivery(conversationId, messageId, delivery = {}) {
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return null;
+    const msg = (conv.messages || []).find((m) => m.id === messageId);
+    if (!msg) return null;
+    msg.deliveredViaBaileys = Boolean(delivery.deliveredViaBaileys);
+    if (delivery.deliveredViaBaileys) {
+      msg.status = 'sent';
+      delete msg.deliveryError;
+    } else if (delivery.reason) {
+      msg.deliveryError = String(delivery.reason);
+    }
+    save();
+    return { conversation: conv, message: msg };
+  }
+
+  function receiveIncomingWaMessage(payload = {}) {
+    const waMessageId = String(payload.waMessageId || '').trim();
+    if (waMessageId) {
+      const existing = findMessageByWaId(waMessageId);
+      if (existing) {
+        return { ...existing, duplicate: true };
+      }
+    }
+
+    const phoneRaw = String(payload.phone || '').trim();
+    const phoneDigits = normalizePhoneDigits(phoneRaw);
+    const phone = phoneDigits ? `+${phoneDigits}` : phoneRaw;
+    if (!phone && !payload.remoteJid) return null;
+
+    const channel =
+      state.channels.find((c) => c.type === 'whatsapp') ||
+      state.channels[0] || { id: 'ch-wa-1', type: 'whatsapp' };
+
+    let contact = phone ? findContactByPhone(phone) : null;
+    if (!contact) {
+      contact = createContact({
+        name: String(payload.pushName || phone || 'Pelanggan WA').trim(),
+        phone: phone || String(payload.remoteJid || ''),
+        channelId: channel.id,
+        channelType: 'whatsapp',
+      });
+    } else if (payload.pushName && (!contact.name || contact.name === contact.phone || contact.name === 'Pelanggan WA')) {
+      contact.name = String(payload.pushName).trim();
+      save();
+    }
+
+    let conv = findWhatsAppConversation(contact.id);
+    if (!conv) {
+      const now = new Date().toISOString();
+      conv = {
+        id: makeId('conv'),
+        contactId: contact.id,
+        channelId: channel.id,
+        channelType: 'whatsapp',
+        status: 'open',
+        assignedAgentId: null,
+        waitingRoom: true,
+        unreadCount: 0,
+        labelIds: [...(contact.labelIds || [])],
+        lastMessageAt: now,
+        messages: [],
+      };
+      state.conversations.unshift(conv);
+      save();
+    }
+
+    const result = addMessage(conv.id, {
+      senderType: 'customer',
+      senderName: contact.name,
+      text: payload.text,
+      type: payload.type || 'text',
+      waMessageId: waMessageId || undefined,
+      createdAt: payload.timestamp,
+    });
+    if (result) {
+      const triggered = evaluateIncomingAutomations(result.conversation, payload.text);
+      return { ...result, triggeredAutomations: triggered, duplicate: false };
+    }
+    return result;
   }
 
   function evaluateIncomingAutomations(conv, incomingText) {
@@ -1021,6 +1146,9 @@ export function createStore(options = {}) {
     listConversations,
     updateConversation,
     addMessage,
+    markMessageDelivery,
+    receiveIncomingWaMessage,
+    findContactByPhone,
     evaluateIncomingAutomations,
     listContacts,
     createContact,
