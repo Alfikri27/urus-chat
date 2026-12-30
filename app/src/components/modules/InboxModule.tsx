@@ -1,6 +1,7 @@
 'use client';
 
 import { useBackLayer } from '@/lib/use-back-layer';
+import { useStickToBottom } from '@/lib/use-stick-to-bottom';
 import { ContactPhone } from '@/components/ContactPhone';
 import React, { useMemo, useState } from 'react';
 import {
@@ -299,6 +300,8 @@ export function InboxModule({
     setAddingLead(false);
   }
 
+  const messageScroll = useStickToBottom();
+
   const chatOpen = Boolean(selectedConvId);
   useBackLayer(mobilePane === 'info' && chatOpen, () => setMobilePane('chat'));
   useBackLayer(showFiltersPopover, () => setShowFiltersPopover(false));
@@ -400,6 +403,8 @@ export function InboxModule({
 
   function openChat(convId: string) {
     onSelectConversation(convId);
+    // Membuka ulang percakapan yang sudah tampil juga kembali ke pesan terbaru.
+    messageScroll.jumpToBottom();
     setMobilePane('chat');
     setEditingProfile(false);
     setAddingLead(false);
@@ -418,6 +423,8 @@ export function InboxModule({
     setComposerText('');
     setShowEmojiPicker(false);
     setShowPlusMenu(false);
+    // Pesan kiriman sendiri selalu diperlihatkan.
+    messageScroll.jumpToBottom();
     await onSendMessage(selectedConv.id, {
       text,
       isInternal: isInternalMode,
@@ -1113,169 +1120,173 @@ export function InboxModule({
 
             {/* Chat Canvas (#ECEFF1 persis SocialChat) */}
             <div
+              key={selectedConv.id}
+              ref={messageScroll.ref}
               data-testid="inbox-message-scroll"
-              className="min-h-0 flex-1 overflow-y-auto bg-[#ECEFF1] px-3 sm:px-5 py-4 space-y-4"
+              className="min-h-0 flex-1 overflow-y-auto bg-[#ECEFF1] px-3 sm:px-5 py-4"
             >
-              {groupedMessages.map((group) => (
-                <div key={group.dateLabel} className="space-y-2.5">
-                  {/* Date Separator Pill */}
-                  <div className="flex justify-center">
-                    <span className="rounded-lg bg-white px-3 py-1 text-[11px] font-medium text-[#374151] shadow-xs">
-                      {group.dateLabel}
-                    </span>
-                  </div>
+              <div className="space-y-4">
+                {groupedMessages.map((group) => (
+                  <div key={group.dateLabel} className="space-y-2.5">
+                    {/* Date Separator Pill */}
+                    <div className="flex justify-center">
+                      <span className="rounded-lg bg-white px-3 py-1 text-[11px] font-medium text-[#374151] shadow-xs">
+                        {group.dateLabel}
+                      </span>
+                    </div>
 
-                  {group.items.map((msg) => {
-                    const isAgent = msg.senderType === 'agent';
-                    if (msg.isInternal) {
+                    {group.items.map((msg) => {
+                      const isAgent = msg.senderType === 'agent';
+                      if (msg.isInternal) {
+                        return (
+                          <div key={msg.id} className="flex justify-end">
+                            <div className="max-w-[85%] sm:max-w-[70%] rounded-xl border border-[#FDE047] bg-[#FEF9C3] px-3.5 py-2.5 shadow-xs">
+                              <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold text-[#854D0E]">
+                                <StickyNote className="h-3 w-3" />
+                                <span>Catatan Internal · {msg.senderName}</span>
+                              </div>
+                              <p className="text-xs leading-relaxed text-[#422006] whitespace-pre-wrap break-words">
+                                {msg.text}
+                              </p>
+                              <div className="mt-1 text-right text-[10px] text-[#A16207]">
+                                {formatWibHourMin(msg.createdAt)}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
                       return (
-                        <div key={msg.id} className="flex justify-end">
-                          <div className="max-w-[85%] sm:max-w-[70%] rounded-xl border border-[#FDE047] bg-[#FEF9C3] px-3.5 py-2.5 shadow-xs">
-                            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold text-[#854D0E]">
-                              <StickyNote className="h-3 w-3" />
-                              <span>Catatan Internal · {msg.senderName}</span>
+                        <div
+                          key={msg.id}
+                          className={`flex ${isAgent ? 'justify-end' : 'justify-start'}`}
+                        >
+                          <div
+                            className={`max-w-[85%] sm:max-w-[68%] rounded-xl px-3.5 py-2.5 shadow-xs ${
+                              isAgent ? 'bg-[#DCFCE7] text-[#111827]' : 'bg-white text-[#111827]'
+                            }`}
+                          >
+                            {!isAgent && (
+                              <div className="mb-0.5 text-[11px] font-bold text-[#111827]">
+                                {msg.senderName}
+                              </div>
+                            )}
+
+                            {/* Media Attachment */}
+                            {msg.media && (
+                              <div className="mb-2 flex items-center gap-2 rounded-lg border border-black/10 bg-black/5 px-2.5 py-2">
+                                {msg.media.kind === 'audio' ? (
+                                  <Volume2 className="h-4 w-4 shrink-0 text-[#16A34A]" />
+                                ) : (
+                                  <FileText className="h-4 w-4 shrink-0 text-[#16A34A]" />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-semibold text-[#111827]">
+                                    {msg.media.filename}
+                                  </div>
+                                  <div className="text-[10px] text-[#6B7280]">
+                                    {msg.media.sizeLabel}
+                                  </div>
+                                </div>
+                                <Download className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
+                              </div>
+                            )}
+
+                            {/* Interactive Message Preview */}
+                            {msg.interactive && (
+                              <div className="mb-2 rounded-lg border border-[#BBF7D0] bg-white p-2.5">
+                                {msg.interactive.title && (
+                                  <div className="text-xs font-bold text-[#111827]">
+                                    {msg.interactive.title}
+                                  </div>
+                                )}
+                                <p className="mt-1 text-xs text-[#374151]">{msg.interactive.body}</p>
+                                {msg.interactive.footer && (
+                                  <div className="mt-1 text-[10px] text-[#6B7280]">
+                                    {msg.interactive.footer}
+                                  </div>
+                                )}
+                                {msg.interactive.kind === 'button' && msg.interactive.buttons && (
+                                  <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[#E5E7EB] pt-2">
+                                    {msg.interactive.buttons.map((btn) => (
+                                      <span
+                                        key={btn.id}
+                                        className="rounded-md border border-[#16A34A]/30 bg-[#F0FDF4] px-2.5 py-1 text-[11px] font-semibold text-[#15803D]"
+                                      >
+                                        {btn.label}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {msg.interactive.kind === 'list' && msg.interactive.sections && (
+                                  <div className="mt-2 space-y-1.5 border-t border-[#E5E7EB] pt-2">
+                                    {msg.interactive.sections.map((sec, idx) => (
+                                      <div key={idx} className="space-y-1">
+                                        <div className="text-[10px] font-bold uppercase text-[#6B7280]">
+                                          {sec.title}
+                                        </div>
+                                        {sec.rows.map((r) => (
+                                          <div
+                                            key={r.id}
+                                            className="rounded border border-[#E5E7EB] bg-[#F9FAFB] px-2 py-1"
+                                          >
+                                            <div className="text-[11px] font-semibold text-[#111827]">
+                                              {r.title}
+                                            </div>
+                                            <div className="text-[10px] text-[#6B7280]">
+                                              {r.description}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Text */}
+                            {msg.text && (
+                              <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                                {msg.text}
+                              </p>
+                            )}
+
+                            {/* Footer timestamp + checkmarks */}
+                            <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[#6B7280]">
+                              <DeliveryMark state={deliveryState(msg)} />
+                              <span>{formatWibHourMin(msg.createdAt)}</span>
                             </div>
-                            <p className="text-xs leading-relaxed text-[#422006] whitespace-pre-wrap break-words">
-                              {msg.text}
-                            </p>
-                            <div className="mt-1 text-right text-[10px] text-[#A16207]">
-                              {formatWibHourMin(msg.createdAt)}
-                            </div>
+                            {deliveryState(msg) === 'failed' && (
+                              <div
+                                data-testid={`msg-failed-${msg.id}`}
+                                className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-t border-[#9A3412]/20 pt-1.5"
+                              >
+                                <span className="text-[11px] font-semibold text-[#9A3412]">
+                                  {msg.deliveryError === 'unconfirmed'
+                                    ? 'Belum dikonfirmasi WhatsApp'
+                                    : 'Gagal terkirim'}
+                                </span>
+                                {selectedConv.channelType === 'whatsapp' && (
+                                  <button
+                                    type="button"
+                                    data-testid={`msg-retry-${msg.id}`}
+                                    onClick={() => void onRetryMessage(selectedConv.id, msg.id)}
+                                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#78350F] px-3 py-1.5 text-[11px] font-semibold text-white"
+                                  >
+                                    <RotateCw className="h-3 w-3" />
+                                    Coba lagi
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
-                    }
-
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex ${isAgent ? 'justify-end' : 'justify-start'}`}
-                      >
-                        <div
-                          className={`max-w-[85%] sm:max-w-[68%] rounded-xl px-3.5 py-2.5 shadow-xs ${
-                            isAgent ? 'bg-[#DCFCE7] text-[#111827]' : 'bg-white text-[#111827]'
-                          }`}
-                        >
-                          {!isAgent && (
-                            <div className="mb-0.5 text-[11px] font-bold text-[#111827]">
-                              {msg.senderName}
-                            </div>
-                          )}
-
-                          {/* Media Attachment */}
-                          {msg.media && (
-                            <div className="mb-2 flex items-center gap-2 rounded-lg border border-black/10 bg-black/5 px-2.5 py-2">
-                              {msg.media.kind === 'audio' ? (
-                                <Volume2 className="h-4 w-4 shrink-0 text-[#16A34A]" />
-                              ) : (
-                                <FileText className="h-4 w-4 shrink-0 text-[#16A34A]" />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-xs font-semibold text-[#111827]">
-                                  {msg.media.filename}
-                                </div>
-                                <div className="text-[10px] text-[#6B7280]">
-                                  {msg.media.sizeLabel}
-                                </div>
-                              </div>
-                              <Download className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
-                            </div>
-                          )}
-
-                          {/* Interactive Message Preview */}
-                          {msg.interactive && (
-                            <div className="mb-2 rounded-lg border border-[#BBF7D0] bg-white p-2.5">
-                              {msg.interactive.title && (
-                                <div className="text-xs font-bold text-[#111827]">
-                                  {msg.interactive.title}
-                                </div>
-                              )}
-                              <p className="mt-1 text-xs text-[#374151]">{msg.interactive.body}</p>
-                              {msg.interactive.footer && (
-                                <div className="mt-1 text-[10px] text-[#6B7280]">
-                                  {msg.interactive.footer}
-                                </div>
-                              )}
-                              {msg.interactive.kind === 'button' && msg.interactive.buttons && (
-                                <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[#E5E7EB] pt-2">
-                                  {msg.interactive.buttons.map((btn) => (
-                                    <span
-                                      key={btn.id}
-                                      className="rounded-md border border-[#16A34A]/30 bg-[#F0FDF4] px-2.5 py-1 text-[11px] font-semibold text-[#15803D]"
-                                    >
-                                      {btn.label}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                              {msg.interactive.kind === 'list' && msg.interactive.sections && (
-                                <div className="mt-2 space-y-1.5 border-t border-[#E5E7EB] pt-2">
-                                  {msg.interactive.sections.map((sec, idx) => (
-                                    <div key={idx} className="space-y-1">
-                                      <div className="text-[10px] font-bold uppercase text-[#6B7280]">
-                                        {sec.title}
-                                      </div>
-                                      {sec.rows.map((r) => (
-                                        <div
-                                          key={r.id}
-                                          className="rounded border border-[#E5E7EB] bg-[#F9FAFB] px-2 py-1"
-                                        >
-                                          <div className="text-[11px] font-semibold text-[#111827]">
-                                            {r.title}
-                                          </div>
-                                          <div className="text-[10px] text-[#6B7280]">
-                                            {r.description}
-                                          </div>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Text */}
-                          {msg.text && (
-                            <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                              {msg.text}
-                            </p>
-                          )}
-
-                          {/* Footer timestamp + checkmarks */}
-                          <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[#6B7280]">
-                            <DeliveryMark state={deliveryState(msg)} />
-                            <span>{formatWibHourMin(msg.createdAt)}</span>
-                          </div>
-                          {deliveryState(msg) === 'failed' && (
-                            <div
-                              data-testid={`msg-failed-${msg.id}`}
-                              className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-t border-[#9A3412]/20 pt-1.5"
-                            >
-                              <span className="text-[11px] font-semibold text-[#9A3412]">
-                                {msg.deliveryError === 'unconfirmed'
-                                  ? 'Belum dikonfirmasi WhatsApp'
-                                  : 'Gagal terkirim'}
-                              </span>
-                              {selectedConv.channelType === 'whatsapp' && (
-                                <button
-                                  type="button"
-                                  data-testid={`msg-retry-${msg.id}`}
-                                  onClick={() => void onRetryMessage(selectedConv.id, msg.id)}
-                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#78350F] px-3 py-1.5 text-[11px] font-semibold text-white"
-                                >
-                                  <RotateCw className="h-3 w-3" />
-                                  Coba lagi
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+                    })}
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* Bottom Composer (putih, persis SocialChat) */}

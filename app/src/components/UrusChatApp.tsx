@@ -1410,7 +1410,7 @@ export function UrusChatApp() {
 
   return (
     <div
-      className="flex h-screen w-full max-w-full flex-col overflow-hidden bg-[#F3F4F6] text-[#111827]"
+      className="flex h-dvh w-full max-w-full flex-col overflow-hidden bg-[#F3F4F6] text-[#111827]"
       style={{ height: 'var(--urus-app-height, 100dvh)' }}
     >
       {/* TOP HEADER BAR (56px, FULL-WIDTH WHITE, PERSIS SOCIALCHAT) */}
