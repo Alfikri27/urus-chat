@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
@@ -154,6 +155,10 @@ export function SettingsModule({
   const [editingLabel, setEditingLabel] = useState<Label | null>(null);
   const [labelName, setLabelName] = useState('');
   const [labelColor, setLabelColor] = useState('#16A34A');
+  useBackLayer(editingLabel !== null, () => {
+    setEditingLabel(null);
+    setLabelName('');
+  });
 
   // 7. Keamanan
   const [secSettings, setSecSettings] = useState({

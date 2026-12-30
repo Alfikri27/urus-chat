@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useMemo, useState } from 'react';
 import {
   Edit3,
@@ -87,6 +88,9 @@ export function CampaignsModule({
 
   // Pesan Interaktif modal state
   const [showIntModal, setShowIntModal] = useState(false);
+  useBackLayer(showBcModal, () => setShowBcModal(false));
+  useBackLayer(showAutoModal, () => setShowAutoModal(false));
+  useBackLayer(showIntModal, () => setShowIntModal(false));
   const [intName, setIntName] = useState('');
   const [intKind, setIntKind] = useState<'button' | 'list'>('button');
   const [intTitle, setIntTitle] = useState('');

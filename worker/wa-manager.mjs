@@ -5,12 +5,14 @@ import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import {
+  bareJid,
   collectLidPnMappings,
   isLidJid,
   phoneFromJid as historyPhoneFromJid,
   resolveMessageIdentity,
   shouldIgnoreChatJid,
   timestampToIso,
+  toE164,
 } from './wa-history.mjs';
 
 const FULL_HISTORY_DAYS = 30;
@@ -839,8 +841,50 @@ export function createWaManager(options = {}) {
     persistAccountSnapshot(id, entry);
   }
 
+  function ownIdentityOf(sock) {
+    const me = { ...(sock?.authState?.creds?.me || {}), ...(sock?.user || {}) };
+    const pn = toE164(bareJid(me.id));
+    const lid = bareJid(me.lid);
+    return { pns: new Set(pn ? [pn] : []), lids: new Set(lid ? [lid] : []), pn: bareJid(me.id), lid };
+  }
+
+  async function reportOwnIdentity(id, sock) {
+    const { pn, lid } = ownIdentityOf(sock);
+    if (!pn) return;
+    try {
+      await ensureMeta(id).handlers?.onOwnIdentity?.({ sessionId: id, pn, lid });
+    } catch {
+      logCounts('sync-error', { event: 'own-identity', count: 1 });
+    }
+  }
+
+  /** Tanyakan pemetaan LID->nomor yang sudah dimiliki akun ini (penyimpanan lokal Baileys). */
+  async function lookupPhoneForLid(sock, lid) {
+    try {
+      return toE164(bareJid(await sock?.signalRepository?.lidMapping?.getPNForLID?.(lid)));
+    } catch {
+      return '';
+    }
+  }
+
+  async function resolveUnknownLids(id, sock) {
+    const handlers = ensureMeta(id).handlers;
+    if (!sock?.signalRepository?.lidMapping || !handlers?.listUnresolvedLids) return;
+    try {
+      let resolved = 0;
+      for (const lid of (await handlers.listUnresolvedLids()) || []) {
+        const phone = await lookupPhoneForLid(sock, lid);
+        if (!phone) continue;
+        resolved += (await handlers.onLidResolved?.({ sessionId: id, lid, jid: `${phone.slice(1)}@s.whatsapp.net` })) || 0;
+      }
+      if (resolved) logCounts('lid-resolved', { contacts: resolved });
+    } catch {
+      logCounts('sync-error', { event: 'lid-resolve', count: 1 });
+    }
+  }
+
   function buildMessagePayload(id, msg, extra = {}) {
-    const identity = resolveMessageIdentity(msg);
+    const identity = resolveMessageIdentity(msg, {}, ownIdentityOf(sockets.get(id)));
     const text = extractIncomingText(msg.message);
     return {
       sessionId: id,
@@ -848,7 +892,8 @@ export function createWaManager(options = {}) {
       lid: identity.lid,
       waJid: identity.waJid,
       remoteJid: msg.key?.remoteJid || '',
-      pushName: msg.pushName || identity.phone || 'Pelanggan WA',
+      // Pada pesan sendiri pushName adalah nama pemilik, bukan nama pelanggan.
+      pushName: (!msg.key?.fromMe && msg.pushName) || identity.phone || '',
       text,
       waMessageId: msg.key?.id || '',
       timestamp: timestampToIso(msg.messageTimestamp),
@@ -875,6 +920,13 @@ export function createWaManager(options = {}) {
         source: upsertType,
         timestamp,
       });
+      if (payload.lid && !payload.phone) {
+        const phone = await lookupPhoneForLid(sock, payload.lid);
+        if (phone && !ownIdentityOf(sock).pns.has(phone)) {
+          payload.phone = phone;
+          payload.waJid = `${phone.slice(1)}@s.whatsapp.net`;
+        }
+      }
       try {
         await meta.handlers?.onIncomingMessage?.(payload);
       } catch {
@@ -924,6 +976,7 @@ export function createWaManager(options = {}) {
     } catch {
       logCounts('sync-error', { event: 'history', count: 1 });
     }
+    await resolveUnknownLids(id, sockets.get(id));
   }
 
   async function handleChats(id, chats, kind) {
@@ -933,6 +986,7 @@ export function createWaManager(options = {}) {
     } catch {
       logCounts('sync-error', { event: 'chats', count: 1 });
     }
+    await resolveUnknownLids(id, sockets.get(id));
     void fetchMissingHistory(id);
   }
 
@@ -943,6 +997,7 @@ export function createWaManager(options = {}) {
     } catch {
       logCounts('sync-error', { event: 'contacts', count: 1 });
     }
+    await resolveUnknownLids(id, sockets.get(id));
     void fetchMissingHistory(id);
   }
 
@@ -1408,6 +1463,7 @@ export function createWaManager(options = {}) {
 
       sockets.set(id, sock);
       startWatchdog();
+      await reportOwnIdentity(id, sock);
       const authGeneration = authGenerations.get(id) || 0;
       let sawQr = false;
       let opened = false;
@@ -1458,6 +1514,7 @@ export function createWaManager(options = {}) {
             pairingIncomplete: false,
           });
           logConnection(id, 'open', { status: 'connected' });
+          void reportOwnIdentity(id, sock).then(() => resolveUnknownLids(id, sock));
           await fillAccountInfo(id, sock);
           try {
             await sock.sendPresenceUpdate?.('unavailable');

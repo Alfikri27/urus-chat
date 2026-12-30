@@ -53,25 +53,64 @@ export function isWithinHistoryWindow(isoOrTs, now = Date.now(), windowMs = HIST
   return now - ms <= windowMs;
 }
 
-export function resolveMessageIdentity(msg = {}, lidMap = {}) {
-  const remoteJid = String(msg?.key?.remoteJid || msg?.remoteJid || '');
-  // Baileys 7 menaruh alamat alternatif (PN <-> LID) di remoteJidAlt.
-  const alt = String(msg?.key?.remoteJidAlt || '').replace(/:\d+@/, '@');
-  const senderPn =
-    msg?.key?.senderPn || msg?.key?.participantPn || msg?.senderPn || (isPhoneJid(alt) ? alt : '');
-  const senderLid = msg?.key?.senderLid || msg?.senderLid || (isLidJid(alt) ? alt : '');
-  const mappedPhone = lidMap[remoteJid] || lidMap[senderLid] || '';
+/** Nomor E.164 ("+62...") dari teks nomor atau JID nomor. Selain itu '' (LID, "+62", "0@..."). */
+export function toE164(value) {
+  let raw = String(value || '').trim();
+  if (!raw) return '';
+  if (raw.includes('@')) {
+    if (!/@(s\.whatsapp\.net|c\.us|hosted)$/.test(raw)) return '';
+    raw = jidUser(raw);
+  }
+  if (!/^\+?[\d\s().-]+$/.test(raw)) return '';
+  let digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  if (digits.length < 8 || digits.length > 15 || digits.startsWith('0') || digits.startsWith('620')) return '';
+  return `+${digits}`;
+}
+
+/** Buang akhiran perangkat ("628:12@..." -> "628@..."). */
+export function bareJid(jid) {
+  return String(jid || '').replace(/:\d+@/, '@');
+}
+
+/**
+ * Nomor akun sendiri tidak boleh tercatat sebagai nomor pelanggan: pada pesan fromMe
+ * alamat alternatif bisa berisi nomor pemilik.
+ */
+export function isOwnNumberMismatch(phone, lid, own) {
+  if (!phone || !lid || !own?.pns?.has(phone)) return false;
+  return !own.lids?.has(bareJid(lid));
+}
+
+export function resolveMessageIdentity(msg = {}, lidMap = {}, own = null) {
+  const key = msg?.key || {};
+  const remoteJid = String(key.remoteJid || msg?.remoteJid || '');
+  // Baileys 7 menaruh alamat alternatif (PN <-> LID) di remoteJidAlt / participantAlt.
+  const alts = [key.remoteJidAlt, key.participantAlt].map(bareJid);
+  const fromMe = Boolean(key.fromMe);
+  const lid = isLidJid(remoteJid)
+    ? bareJid(remoteJid)
+    : bareJid(key.senderLid || msg?.senderLid || alts.find(isLidJid) || '');
+  const candidates = [
+    isPhoneJid(remoteJid) ? remoteJid : '',
+    // senderPn/participantPn menunjuk pengirim; pada pesan sendiri itu nomor pemilik.
+    ...(fromMe ? [] : [key.senderPn, key.participantPn, msg?.senderPn]),
+    ...alts.filter(isPhoneJid),
+    lidMap[remoteJid],
+    lidMap[lid],
+  ];
   let phone = '';
-  if (isPhoneJid(remoteJid)) phone = phoneFromJid(remoteJid);
-  else if (senderPn) phone = phoneFromJid(senderPn);
-  else if (mappedPhone) phone = mappedPhone;
-  const lid = isLidJid(remoteJid) ? remoteJid : senderLid || '';
-  return {
-    remoteJid,
-    phone,
-    lid,
-    waJid: isPhoneJid(remoteJid) ? remoteJid : senderPn || '',
-  };
+  for (const candidate of candidates) {
+    const next = toE164(candidate);
+    if (next && !isOwnNumberMismatch(next, lid, own)) {
+      phone = next;
+      break;
+    }
+  }
+  let waJid = '';
+  if (isPhoneJid(remoteJid)) waJid = bareJid(remoteJid);
+  else if (phone) waJid = `${phone.slice(1)}@s.whatsapp.net`;
+  return { remoteJid, phone, lid, waJid };
 }
 
 export function contactDisplayName(contact = {}, fallback = 'Pelanggan WA') {

@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -67,6 +68,8 @@ export function TemplatesModule({
   const [qrAlias, setQrAlias] = useState('');
   const [qrTitle, setQrTitle] = useState('');
   const [qrText, setQrText] = useState('');
+  useBackLayer(showCreateModal, () => setShowCreateModal(false));
+  useBackLayer(showQuickReplies, () => setShowQuickReplies(false));
 
   const waOfficialChannels = useMemo(
     () => state.channels.filter((c) => c.type === 'whatsapp_api' || c.type === 'whatsapp'),

@@ -2,14 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  bareJid,
   collectLidPnMappings,
   contactDisplayName,
   isLidJid,
+  isOwnNumberMismatch,
   isPhoneJid,
   phoneFromJid,
   resolveMessageIdentity,
   shouldIgnoreChatJid,
   timestampToIso,
+  toE164,
 } from './wa-history.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -158,6 +161,7 @@ export function createStore(options = {}) {
           if (!state.historySync || typeof state.historySync !== 'object') state.historySync = {};
           if (!state.lidPhoneMap || typeof state.lidPhoneMap !== 'object') state.lidPhoneMap = {};
           normalizeOutgoingStatuses();
+          if (backfillContactPhones()) save();
           return state;
         }
       }
@@ -346,17 +350,115 @@ export function createStore(options = {}) {
     return state.contacts.find((c) => c.lid === key || c.waJid === key) || null;
   }
 
+  function ownIdentity() {
+    const pns = new Set([...(state.waSessions || []).map((s) => s.phone), ...(state.ownWa?.pns || [])].map(toE164).filter(Boolean));
+    return { pns, lids: new Set(state.ownWa?.lids || []) };
+  }
+
+  function setOwnIdentity({ pn, lid } = {}) {
+    const phone = toE164(bareJid(pn));
+    const ownLid = isLidJid(lid) ? bareJid(lid) : '';
+    const prev = state.ownWa || { pns: [], lids: [] };
+    const pns = phone && !prev.pns.includes(phone) ? [...prev.pns, phone] : prev.pns;
+    const lids = ownLid && !prev.lids.includes(ownLid) ? [...prev.lids, ownLid] : prev.lids;
+    if (pns === prev.pns && lids === prev.lids) return;
+    state.ownWa = { pns, lids };
+    save();
+  }
+
   function rememberLidPhone(lid, phone) {
-    const lidKey = String(lid || '');
-    const digits = normalizePhoneDigits(phone);
-    if (!lidKey || !digits) return;
+    const lidKey = bareJid(lid);
+    const e164 = toE164(phone);
+    if (!lidKey || !e164 || isOwnNumberMismatch(e164, lidKey, ownIdentity())) return;
     if (!state.lidPhoneMap) state.lidPhoneMap = {};
-    state.lidPhoneMap[lidKey] = `+${digits}`;
+    state.lidPhoneMap[lidKey] = e164;
+  }
+
+  function contactLid(contact) {
+    const conv = state.conversations.find((c) => c.contactId === contact.id && isLidJid(c.remoteJid));
+    return bareJid([contact.lid, contact.phone, contact.waJid, conv?.remoteJid].find(isLidJid) || '');
+  }
+
+  /**
+   * Lengkapi nomor kontak WhatsApp dari data yang sudah tersimpan. Idempoten; tidak pernah
+   * menghapus atau menggabungkan kontak/percakapan. LID mentah dan nomor tidak valid dikosongkan.
+   */
+  function backfillContactPhones() {
+    const own = ownIdentity();
+    let changed = 0;
+    for (const contact of state.contacts || []) {
+      if (contact.channelType && contact.channelType !== 'whatsapp') continue;
+      const before = JSON.stringify([contact.phone, contact.lid, contact.waJid, contact.name]);
+      const oldPhone = String(contact.phone || '');
+      const lid = contactLid(contact);
+      if (lid && !contact.lid) contact.lid = lid;
+      // Versi lama pernah menyimpan "+62..." (bukan JID) di waJid.
+      if (contact.waJid && !String(contact.waJid).includes('@')) {
+        const fixed = toE164(contact.waJid);
+        contact.waJid = fixed ? `${fixed.slice(1)}@s.whatsapp.net` : '';
+      }
+      let phone = toE164(oldPhone);
+      if (!phone) {
+        const convs = state.conversations.filter((c) => c.contactId === contact.id);
+        phone =
+          [state.lidPhoneMap?.[lid], contact.waJid, ...convs.map((c) => (isPhoneJid(c.remoteJid) ? c.remoteJid : ''))]
+            .map(toE164)
+            .find((p) => p && !isOwnNumberMismatch(p, lid, own)) || '';
+      }
+      const fromWhatsApp = Boolean(lid || contact.waJid || oldPhone.includes('@'));
+      // Isian manual yang tidak dikenali dibiarkan apa adanya.
+      if (phone) contact.phone = phone;
+      else if (fromWhatsApp) contact.phone = '';
+      if (phone && lid) rememberLidPhone(lid, phone);
+      const name = String(contact.name || '');
+      if (name.endsWith('@lid') || (fromWhatsApp && /^\+?\d{1,7}$/.test(name))) {
+        contact.name = String(contact.waJid).startsWith('0@') ? 'WhatsApp' : phone || 'Pelanggan WA';
+        for (const conv of state.conversations) {
+          if (conv.contactId !== contact.id) continue;
+          for (const msg of conv.messages || []) {
+            if (msg.senderType === 'customer' && msg.senderName === name) msg.senderName = contact.name;
+          }
+        }
+      }
+      if (JSON.stringify([contact.phone, contact.lid, contact.waJid, contact.name]) !== before) changed += 1;
+    }
+    return changed;
+  }
+
+  /** LID milik kontak yang nomornya belum diketahui, untuk ditanyakan ke pemetaan Baileys. */
+  function listUnresolvedLids() {
+    return [
+      ...new Set(
+        state.contacts
+          .filter((c) => !toE164(c.phone))
+          .map(contactLid)
+          .filter(Boolean)
+      ),
+    ];
+  }
+
+  /** Isi nomor hasil pemetaan WhatsApp ke kontak yang sudah ada; tidak membuat/menggabung kontak. */
+  function resolveContactPhone(lid, jid) {
+    const lidKey = bareJid(lid);
+    const phone = toE164(bareJid(jid));
+    if (!isLidJid(lidKey) || !phone || isOwnNumberMismatch(phone, lidKey, ownIdentity())) return 0;
+    rememberLidPhone(lidKey, phone);
+    let updated = 0;
+    for (const contact of state.contacts) {
+      if (toE164(contact.phone) || contactLid(contact) !== lidKey) continue;
+      contact.phone = phone;
+      contact.lid = lidKey;
+      contact.waJid = `${phone.slice(1)}@s.whatsapp.net`;
+      if (contact.name === 'Pelanggan WA') contact.name = phone;
+      updated += 1;
+    }
+    if (updated) save();
+    return updated;
   }
 
   function mergeContacts(primary, secondary) {
     if (!primary || !secondary || primary.id === secondary.id) return primary;
-    if (!primary.phone && secondary.phone) primary.phone = secondary.phone;
+    if (!toE164(primary.phone) && toE164(secondary.phone)) primary.phone = secondary.phone;
     if (!primary.lid && secondary.lid) primary.lid = secondary.lid;
     if (!primary.waJid && secondary.waJid) primary.waJid = secondary.waJid;
     if ((!primary.name || primary.name === primary.phone || primary.name === 'Pelanggan WA') && secondary.name) {
@@ -507,20 +609,22 @@ export function createStore(options = {}) {
   }
 
   function upsertWaContact(payload = {}, options = {}) {
+    const own = ownIdentity();
     const identity = resolveMessageIdentity(
       {
         key: {
           remoteJid: payload.remoteJid || payload.lid || payload.waJid || '',
-          senderPn: payload.phone || payload.jid || '',
           senderLid: payload.lid || '',
         },
       },
-      state.lidPhoneMap || {}
+      state.lidPhoneMap || {},
+      own
     );
-    const phoneDigits = normalizePhoneDigits(payload.phone || identity.phone);
-    const phone = phoneDigits ? `+${phoneDigits}` : '';
-    const lid = String(payload.lid || identity.lid || '');
-    const waJid = String(payload.waJid || payload.jid || identity.waJid || '');
+    const lid = bareJid(payload.lid || identity.lid || '');
+    let phone = toE164(payload.phone) || toE164(payload.jid) || identity.phone;
+    if (isOwnNumberMismatch(phone, lid, own)) phone = identity.phone;
+    const rawJid = bareJid([payload.waJid, payload.jid].find(isPhoneJid) || identity.waJid || '');
+    const waJid = isOwnNumberMismatch(toE164(rawJid), lid, own) ? '' : rawJid;
     if (lid && phone) rememberLidPhone(lid, phone);
 
     let contact =
@@ -539,21 +643,22 @@ export function createStore(options = {}) {
       state.channels[0] || { id: 'ch-wa-1', type: 'whatsapp' };
     const name = contactDisplayName(
       { name: payload.name || payload.pushName || payload.notify },
-      phone || lid || 'Pelanggan WA'
+      phone || 'Pelanggan WA'
     );
 
     if (!contact) {
       if (!phone && !lid && !waJid && !payload.remoteJid) return null;
       contact = createContact({
         name,
-        phone: phone || lid || waJid || String(payload.remoteJid || ''),
+        phone,
         channelId: channel.id,
         channelType: 'whatsapp',
       });
     } else if (name && (!contact.name || contact.name === contact.phone || contact.name === 'Pelanggan WA')) {
       contact.name = name;
     }
-    if (phone && (!contact.phone || isLidJid(contact.phone))) contact.phone = phone;
+    if (phone && !toE164(contact.phone)) contact.phone = phone;
+    else if (isLidJid(contact.phone)) contact.phone = '';
     if (lid) contact.lid = lid;
     if (waJid) contact.waJid = waJid;
     if (!options.skipSave) save();
@@ -668,7 +773,7 @@ export function createStore(options = {}) {
           remoteJid: jid,
           jid: contact.jid || (isPhoneJid(jid) ? jid : ''),
           lid: contact.lid || (isLidJid(jid) ? jid : ''),
-          phone: contact.jid ? phoneFromJid(contact.jid) : isPhoneJid(jid) ? phoneFromJid(jid) : '',
+          phone: toE164(contact.phoneNumber) || toE164(contact.jid) || toE164(jid),
           name: contact.name,
           notify: contact.notify,
           pushName: contact.notify || contact.name,
@@ -744,14 +849,15 @@ export function createStore(options = {}) {
         stats.skipped += 1;
         continue;
       }
-      const identity = resolveMessageIdentity(msg, state.lidPhoneMap || {});
+      const identity = resolveMessageIdentity(msg, state.lidPhoneMap || {}, ownIdentity());
       const result = receiveIncomingWaMessage({
         sessionId,
         phone: identity.phone,
         lid: identity.lid,
         waJid: identity.waJid,
         remoteJid,
-        pushName: msg.pushName || identity.phone || 'Pelanggan WA',
+        // Pada pesan sendiri pushName adalah nama pemilik, bukan nama pelanggan.
+        pushName: (!msg.key?.fromMe && msg.pushName) || identity.phone || '',
         text,
         waMessageId: msg.key?.id || '',
         timestamp: timestampToIso(msg.messageTimestamp),
@@ -775,20 +881,18 @@ export function createStore(options = {}) {
       }
     }
 
+    backfillContactPhones();
     save();
     return stats;
   }
 
   function applyPhoneNumberShare({ lid, jid }) {
-    if (!lid || !jid) return null;
-    rememberLidPhone(lid, phoneFromJid(jid));
-    return upsertWaContact({
-      lid,
-      jid,
-      waJid: jid,
-      phone: phoneFromJid(jid),
-      remoteJid: jid,
-    });
+    const lidKey = bareJid(lid);
+    const phone = toE164(String(jid || '').includes('@') ? bareJid(jid) : jid);
+    if (!lidKey || !phone || isOwnNumberMismatch(phone, lidKey, ownIdentity())) return null;
+    rememberLidPhone(lidKey, phone);
+    const phoneJid = `${phone.slice(1)}@s.whatsapp.net`;
+    return upsertWaContact({ lid: lidKey, jid: phoneJid, waJid: phoneJid, phone, remoteJid: phoneJid });
   }
 
   function getHistorySyncStatus(sessionId) {
@@ -1640,6 +1744,10 @@ export function createStore(options = {}) {
     upsertWaContact,
     ingestMessagingHistory,
     applyPhoneNumberShare,
+    backfillContactPhones,
+    listUnresolvedLids,
+    resolveContactPhone,
+    setOwnIdentity,
     getHistorySyncStatus,
     setHistorySyncStatus,
     listHistoryChats,

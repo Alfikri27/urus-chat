@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useEffect, useState } from 'react';
 import {
   Globe,
@@ -67,6 +68,7 @@ export function ChannelsModule({
   const [newWaName, setNewWaName] = useState('');
   const [newWaPhone, setNewWaPhone] = useState('');
   const [activeQrSessionId, setActiveQrSessionId] = useState<string | null>(null);
+  useBackLayer(activeModal !== null, () => setActiveModal(null));
 
   // Channel credentials state
   const [waCloud, setWaCloud] = useState(state.channelCredentials.whatsappCloud);

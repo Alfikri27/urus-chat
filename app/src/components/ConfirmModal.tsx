@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import type { ConfirmRequest } from '@/lib/types';
@@ -20,6 +21,8 @@ export function ConfirmModal({ request, onClose }: ConfirmModalProps) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [request, submitting, onClose]);
+
+  useBackLayer(Boolean(request), () => (submitting ? false : onClose()));
 
   if (!request) return null;
 

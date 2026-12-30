@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import { useCallback, useEffect, useState } from 'react';
 import { workerRequest } from '@/lib/api-client';
 import {
@@ -75,6 +76,9 @@ export function GeminiUsageStrip({
       window.removeEventListener(USAGE_REFRESH_EVENT, onUsage);
     };
   }, [load]);
+
+  useBackLayer(compact && compactOpen, () => setCompactOpen(false));
+  useBackLayer(open && (!compact || compactOpen), () => setOpen(false));
 
   const changeStatus = (status: GeminiBillingStatus) => {
     if (!requestConfirm || !usage) return;

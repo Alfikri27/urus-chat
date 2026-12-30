@@ -1,5 +1,8 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
+import { ContactPhone } from '@/components/ContactPhone';
+import { contactPhone } from '@/lib/phone';
 import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
@@ -109,6 +112,13 @@ export function ContactsModule({
     jabatan: '',
   });
 
+  useBackLayer(showFilters, () => setShowFilters(false));
+  useBackLayer(showAddDropdown, () => setShowAddDropdown(false));
+  useBackLayer(openActionId !== null, () => setOpenActionId(null));
+  useBackLayer(showContactModal, () => setShowContactModal(false));
+  useBackLayer(showImportModal, () => setShowImportModal(false));
+  useBackLayer(showLabelModal, () => setShowLabelModal(false));
+
   const filteredContacts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return state.contacts.filter((c) => {
@@ -171,10 +181,10 @@ export function ContactsModule({
 
   function handleSubmitContact(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.name.trim() || !form.phone.trim()) return;
+    if (!form.name.trim() || (!editingContact && !form.phone.trim())) return;
     onConfirm({
       title: editingContact ? 'Simpan Perubahan Kontak' : 'Tambah Kontak Baru',
-      message: `${editingContact ? 'Perbarui' : 'Tambahkan'} kontak "${form.name.trim()}" (${form.phone.trim()})?`,
+      message: `${editingContact ? 'Perbarui' : 'Tambahkan'} kontak "${form.name.trim()}" (${form.phone.trim() || 'tanpa nomor'})?`,
       confirmLabel: 'Simpan Kontak',
       onConfirm: async () => {
         if (editingContact) {
@@ -360,7 +370,7 @@ export function ContactsModule({
                   />
                 </th>
                 <th className="px-3 py-3 font-bold">Nama</th>
-                <th className="px-3 py-3 font-bold">Nomor</th>
+                <th className="hidden px-3 py-3 font-bold sm:table-cell">Nomor</th>
                 <th className="px-3 py-3 font-bold">Channel</th>
                 <th className="px-3 py-3 font-bold">Label</th>
                 <th className="px-3 py-3 font-bold">Catatan</th>
@@ -398,9 +408,10 @@ export function ContactsModule({
                     </td>
                     <td className="px-3 py-3 font-semibold text-[#111827] whitespace-nowrap">
                       {contact.name}
+                      <ContactPhone contact={contact} className="mt-1 font-normal sm:hidden" />
                     </td>
-                    <td className="px-3 py-3 font-mono text-[#374151] whitespace-nowrap">
-                      {contact.phone}
+                    <td className="hidden px-3 py-3 font-mono whitespace-nowrap sm:table-cell">
+                      <ContactPhone contact={contact} />
                     </td>
                     <td className="px-3 py-3 whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5 text-[#374151]">
@@ -482,7 +493,7 @@ export function ContactsModule({
                               setOpenActionId(null);
                               onConfirm({
                                 title: 'Hapus Kontak',
-                                message: `Hapus kontak "${contact.name}" (${contact.phone}) secara permanen?`,
+                                message: `Hapus kontak "${contact.name}" (${contactPhone(contact).label}) secara permanen?`,
                                 confirmLabel: 'Hapus',
                                 variant: 'danger',
                                 onConfirm: () => onDeleteContact(contact.id),
@@ -535,9 +546,11 @@ export function ContactsModule({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-[#374151]">Nomor Telepon / WA *</label>
+                <label className="mb-1 block text-xs font-semibold text-[#374151]">
+                  Nomor Telepon / WA{editingContact ? '' : ' *'}
+                </label>
                 <input
-                  required
+                  required={!editingContact}
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   className="w-full rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs"

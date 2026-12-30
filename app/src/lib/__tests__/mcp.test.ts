@@ -102,7 +102,9 @@ test('urus-chat: ringkasan, filter status, dan paging', async () => {
   const c = (await call('urus_chat_contacts', { limit: 1 })).structuredContent;
   assert.equal(c.total, 2);
   assert.equal(c.contacts.length, 1);
+  // Snapshot berkas tetap tersamar; nomor penuh hanya dari endpoint lokal (revealPhones).
   assert.equal(c.contacts[0].phone, '0812****1234');
+  assert.equal(c.contacts[0].phoneStatus, 'known');
   assert.equal(c.contacts[0].email, 'b***@contoh.id');
   const l = (await call('urus_chat_leads', { offset: 1 })).structuredContent;
   assert.deepEqual(l.leads, []);
@@ -120,9 +122,23 @@ test('urus-chat: snapshot dan keluaran tool tidak memuat data rahasia', async ()
 
 test('urus-chat: snapshot yang tidak tersamar tetap disamarkan saat dibaca', async () => {
   const raw = createMcpServer(async () => ({ ...state, source: 'worker-cpu-box', generatedAt: '2026-12-26T03:00:00.000Z' }));
-  for (const tool of raw.tools) {
+  for (const tool of raw.tools.filter((t) => t.name !== 'urus_chat_contacts')) {
     assert.doesNotMatch(JSON.stringify(await tool.run({})), LEAK);
   }
+});
+
+test('urus-chat: MCP privat mengekspos nomor hasil resolusi dan status tersembunyi, tanpa LID', async () => {
+  const live = createMcpServer(async () =>
+    buildSnapshot(
+      { contacts: [{ id: 'a', name: 'A', phone: '+628111111111' }, { id: 'b', name: 'B', phone: '', lid: '999888777@lid' }] },
+      new Date(),
+      { revealPhones: true },
+    ),
+  );
+  const tool = live.tools.find((t) => t.name === 'urus_chat_contacts')!;
+  const out = (await tool.run({})) as { contacts: Array<{ phone: string | null; phoneStatus: string }> };
+  assert.deepEqual(out.contacts.map((c) => [c.phone, c.phoneStatus]), [['+628111111111', 'known'], [null, 'hidden']]);
+  assert.doesNotMatch(JSON.stringify(out), /999888777|@lid/);
 });
 
 test('urus-chat: snapshot tidak ada atau tidak valid menghasilkan data kosong dan catatan', async () => {

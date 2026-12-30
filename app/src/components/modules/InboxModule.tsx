@@ -1,5 +1,7 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
+import { ContactPhone } from '@/components/ContactPhone';
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -250,7 +252,7 @@ export function InboxModule({
   const [showFiltersPopover, setShowFiltersPopover] = useState(false);
 
   // Mobile pane: 'list' | 'chat' | 'info'
-  const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'info'>('list');
+  const [mobilePane, setMobilePane] = useState<'list' | 'chat' | 'info'>(selectedConvId ? 'chat' : 'list');
   // Desktop right contact info panel
   const [showRightPanel, setShowRightPanel] = useState(true);
 
@@ -283,6 +285,32 @@ export function InboxModule({
     title: '',
     value: '2500000',
   });
+
+  // Percakapan juga bisa dibuka/ditutup dari luar modul (notifikasi, tombol Back).
+  const [paneConvId, setPaneConvId] = useState(selectedConvId);
+  if (paneConvId !== selectedConvId) {
+    setPaneConvId(selectedConvId);
+    setMobilePane(selectedConvId ? 'chat' : 'list');
+    setShowMsgSearch(false);
+    setMsgSearchQuery('');
+    setShowEmojiPicker(false);
+    setShowPlusMenu(false);
+    setEditingProfile(false);
+    setAddingLead(false);
+  }
+
+  const chatOpen = Boolean(selectedConvId);
+  useBackLayer(mobilePane === 'info' && chatOpen, () => setMobilePane('chat'));
+  useBackLayer(showFiltersPopover, () => setShowFiltersPopover(false));
+  useBackLayer(showMsgSearch && chatOpen, () => {
+    setShowMsgSearch(false);
+    setMsgSearchQuery('');
+  });
+  useBackLayer(showEmojiPicker && chatOpen, () => setShowEmojiPicker(false));
+  useBackLayer(showPlusMenu && chatOpen, () => setShowPlusMenu(false));
+  useBackLayer(composerText.startsWith('/') && chatOpen, () => setComposerText(''));
+  useBackLayer(editingProfile && chatOpen, () => setEditingProfile(false));
+  useBackLayer(addingLead && chatOpen, () => setAddingLead(false));
 
   const filteredConversations = useMemo(
     () =>
@@ -966,16 +994,17 @@ export function InboxModule({
                 >
                   <ArrowLeft className="h-4 w-4" />
                 </button>
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#E5E7EB] text-xs font-bold text-[#6B7280]">
+                <div className="hidden sm:flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#E5E7EB] text-xs font-bold text-[#6B7280]">
                   {getInitials(selectedContact?.name || 'UC')}
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <h2 className="truncate text-sm font-bold text-[#111827]">
+                    <h2 className="min-w-0 break-words text-sm font-bold leading-tight text-[#111827]">
                       {selectedContact?.name || 'Pelanggan'}
                     </h2>
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                   </div>
+                  <ContactPhone contact={selectedContact} className="text-[11px]" />
                   {/* Dropdown "Assign ke percakapan" persis SocialChat */}
                   <div className="flex items-center gap-1">
                     <select
@@ -1546,7 +1575,7 @@ export function InboxModule({
                   <div className="truncate text-sm font-bold text-[#111827]">
                     {selectedContact.name}
                   </div>
-                  <div className="truncate text-xs text-[#6B7280]">{selectedContact.phone}</div>
+                  <ContactPhone contact={selectedContact} className="mt-0.5 text-xs" />
                 </div>
               </div>
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
@@ -1396,6 +1397,14 @@ export function UrusChatApp() {
   const currentNav = NAV_ITEMS.find((n) => n.key === activeMenu) || NAV_ITEMS[0];
   const unreadConvs = state.conversations.filter((c) => c.unreadCount > 0);
   const mobileChatOpen = activeMenu === 'inbox' && Boolean(selectedConvId);
+
+  // Tombol Back Android: tutup lapisan paling atas; hanya daftar chat utama yang keluar aplikasi.
+  useBackLayer(activeMenu !== 'inbox', () => setActiveMenu('inbox'));
+  useBackLayer(mobileChatOpen, () => setSelectedConvId(null));
+  useBackLayer(drawerOpen, () => setDrawerOpen(false));
+  useBackLayer(showNotifMenu, () => setShowNotifMenu(false));
+  useBackLayer(showAppGridMenu, () => setShowAppGridMenu(false));
+  useBackLayer(Boolean(qrModalSession && qrModalSession.status !== 'connected'), () => setQrModalSessionId(null));
   const disconnectedSession =
     state.waSessions.find((session) => session.status !== 'connected') || state.waSessions[0] || null;
 

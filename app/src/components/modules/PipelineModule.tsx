@@ -1,5 +1,7 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
+import { contactPhone } from '@/lib/phone';
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -61,6 +63,9 @@ export function PipelineModule({
   // Create Pipeline form
   const [pipeName, setPipeName] = useState('');
   const [pipeDesc, setPipeDesc] = useState('');
+  useBackLayer(showAddLead, () => setShowAddLead(false));
+  useBackLayer(showCreatePipe, () => setShowCreatePipe(false));
+  useBackLayer(showEditStageInfo, () => setShowEditStageInfo(false));
   const [pipeStagesText, setPipeStagesText] = useState(
     'Lead Masuk, Follow Up, Penawaran, Negosiasi, Closing'
   );
@@ -335,7 +340,7 @@ export function PipelineModule({
                                   {lead.title}
                                 </div>
                                 <div className="mt-0.5 text-[11px] text-[#6B7280] truncate">
-                                  {contact?.name || 'Kontak'} · {contact?.phone || '-'}
+                                  {contact?.name || 'Kontak'} · {contact ? contactPhone(contact).label : '-'}
                                 </div>
                               </div>
                               <span

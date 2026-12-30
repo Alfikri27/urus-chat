@@ -203,6 +203,9 @@ export function createAppServer(options = {}) {
         store.applyMessageStatus(update);
       },
       getOutgoingText: (waMessageId) => store.findOutgoingByWaId(waMessageId)?.message.text || '',
+      onOwnIdentity: async (own) => store.setOwnIdentity(own),
+      listUnresolvedLids: () => store.listUnresolvedLids(),
+      onLidResolved: async ({ lid, jid }) => store.resolveContactPhone(lid, jid),
       onPhoneShare: async (share) => {
         store.applyPhoneNumberShare(share);
       },
@@ -390,7 +393,9 @@ export function createAppServer(options = {}) {
               waSessions: waManager.listSessions(s.waSessions),
               reports: store.buildReports(),
             },
-            new Date()
+            new Date(),
+            // Endpoint ini hanya untuk web server lokal; MCP di depannya wajib Bearer.
+            { revealPhones: true }
           )
         );
       }

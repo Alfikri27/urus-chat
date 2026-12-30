@@ -1,5 +1,6 @@
 'use client';
 
+import { useBackLayer } from '@/lib/use-back-layer';
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -94,6 +95,8 @@ export function AutomationsModule({
     'Halo Kak! Terima kasih sudah menghubungi Urus Chat. Berikut informasi katalog terbaru kami.'
   );
   const [botActive, setBotActive] = useState(true);
+  useBackLayer(showBotModal, () => setShowBotModal(false));
+  useBackLayer(showAiConfig && subMenu === 'ai', () => setShowAiConfig(false));
 
   const filteredChatbots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

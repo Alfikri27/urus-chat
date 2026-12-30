@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { maskEmail, maskName, maskPhone, scrub } from './mcp-mask.mjs';
+import { toE164 } from './wa-history.mjs';
 
 const SOURCE_URL = 'http://127.0.0.1:3894/api/bootstrap';
 const OUTPUT = fileURLToPath(new URL('../app/src/lib/mcp-snapshot.json', import.meta.url));
@@ -20,7 +21,14 @@ const text = (v) => (v === null || v === undefined ? null : scrub(v));
 const number = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const pick = (row, keys) => Object.fromEntries(keys.map((k) => [k, number(row?.[k])]));
 
-export function buildSnapshot(state, now = new Date()) {
+/** 'known' | 'hidden' (WhatsApp hanya memberi LID) | 'unavailable'. */
+export function phoneStatus(contact) {
+  if (toE164(contact?.phone)) return 'known';
+  return contact?.lid || String(contact?.phone || '').endsWith('@lid') ? 'hidden' : 'unavailable';
+}
+
+/** revealPhones hanya untuk MCP privat; berkas snapshot yang ditulis ke disk selalu tersamar. */
+export function buildSnapshot(state, now = new Date(), { revealPhones = false } = {}) {
   const contactNames = new Map(list(state.contacts).map((c) => [c.id, c.name]));
   const reports = state.reports ?? {};
   return {
@@ -39,7 +47,8 @@ export function buildSnapshot(state, now = new Date()) {
     contacts: list(state.contacts).map((c) => ({
       id: text(c.id),
       name: text(c.name),
-      phone: maskPhone(c.phone),
+      phone: revealPhones ? toE164(c.phone) : maskPhone(toE164(c.phone)),
+      phoneStatus: phoneStatus(c),
       email: maskEmail(c.email),
       channelType: text(c.channelType),
       labelIds: list(c.labelIds).map(text),

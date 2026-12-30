@@ -1,4 +1,4 @@
-import { maskEmail, maskName, maskPhone, scrub } from './mcp-mask.mjs';
+import { maskEmail, maskName, scrub } from './mcp-mask.mjs';
 import { EMPTY_INPUT, LIST_INPUT, num, paging, type McpServerDef, type Row } from './mcp-server';
 
 /** Membaca snapshot mentah. Diinjeksi supaya bisa diuji tanpa file. */
@@ -27,6 +27,7 @@ export const loadLiveWorkerSnapshot: LoadSnapshot = async () => {
   throw lastError instanceof Error ? lastError : new Error('Worker tidak terjangkau');
 };
 
+const PHONE_VALUE = /^\+?[\d*]{8,16}$/;
 const EMPTY_NOTE = 'Data worker belum tersedia atau tidak valid. MCP membaca worker secara langsung.';
 
 const isRow = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -140,7 +141,7 @@ export function createMcpServer(load: LoadSnapshot): McpServerDef {
       },
       {
         name: 'urus_chat_contacts',
-        description: 'Daftar kontak: nama, telepon dan email tersamar, channel, label, dan waktu aktif terakhir.',
+        description: 'Daftar kontak: nama, nomor telepon (E.164) hasil resolusi WhatsApp, phoneStatus (known/hidden/unavailable), email tersamar, channel, label, dan waktu aktif terakhir.',
         inputSchema: LIST_INPUT,
         async run(args) {
           const { data, meta } = await snapshot(load);
@@ -151,7 +152,9 @@ export function createMcpServer(load: LoadSnapshot): McpServerDef {
             contacts: items.map((c) => ({
               id: text(c.id),
               name: text(c.name),
-              phone: maskPhone(c.phone) || null,
+              // Hanya deretan nomor yang diteruskan; LID atau teks lain tidak pernah keluar.
+              phone: PHONE_VALUE.test(String(c.phone ?? '')) ? String(c.phone) : null,
+              phoneStatus: text(c.phoneStatus),
               email: maskEmail(c.email) || null,
               channelType: text(c.channelType),
               labelIds: Array.isArray(c.labelIds) ? c.labelIds.map(text) : [],
