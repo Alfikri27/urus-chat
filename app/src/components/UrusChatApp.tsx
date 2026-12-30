@@ -10,6 +10,7 @@ import {
   Headphones,
   HelpCircle,
   LayoutGrid,
+  LogOut,
   Megaphone,
   Menu,
   MessageCircleMore,
@@ -1394,6 +1395,25 @@ export function UrusChatApp() {
     showToast('Profil akun berhasil diperbarui.');
   }
 
+  function requestLogout() {
+    setDrawerOpen(false);
+    setConfirmReq({
+      title: 'Keluar dari Urus Chat?',
+      message: 'Anda perlu memasukkan email dan password lagi untuk membuka percakapan. WhatsApp tetap terhubung.',
+      confirmLabel: 'Ya, Keluar',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          const res = await fetch('/api/auth/logout', { method: 'POST' });
+          if (!res.ok) throw new Error('logout');
+          window.location.replace('/login');
+        } catch {
+          showToast('Belum bisa keluar. Periksa koneksi lalu coba lagi.');
+        }
+      },
+    });
+  }
+
   const currentNav = NAV_ITEMS.find((n) => n.key === activeMenu) || NAV_ITEMS[0];
   const unreadConvs = state.conversations.filter((c) => c.unreadCount > 0);
   const mobileChatOpen = activeMenu === 'inbox' && Boolean(selectedConvId);
@@ -1727,6 +1747,15 @@ export function UrusChatApp() {
               );
             })}
           </nav>
+          <button
+            type="button"
+            onClick={requestLogout}
+            aria-label="Keluar"
+            title="Keluar"
+            className="mt-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4B5563] transition-colors hover:bg-red-50 hover:text-red-600"
+          >
+            <LogOut className="h-[20px] w-[20px]" />
+          </button>
         </aside>
 
         {/* MOBILE DRAWER (< lg) */}
@@ -1792,6 +1821,16 @@ export function UrusChatApp() {
                   );
                 })}
               </nav>
+              <div className="border-t border-[#E5E7EB] px-3 py-2">
+                <button
+                  type="button"
+                  onClick={requestLogout}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
+                >
+                  <LogOut className="h-4 w-4 shrink-0" />
+                  <span>Keluar</span>
+                </button>
+              </div>
               <div className="border-t border-[#E5E7EB] px-4 py-3 text-xs text-[#6B7280] flex items-center gap-2">
                 <span
                   className={`h-2.5 w-2.5 rounded-full ${

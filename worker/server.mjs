@@ -15,6 +15,8 @@ import {
 import { buildSnapshot } from './mcp-snapshot.mjs';
 import { extractIncomingText } from './wa-manager.mjs';
 import { acquireProcessLock, releaseProcessLock } from './process-lock.mjs';
+import { INTERNAL_HEADER, hasValidSessionCookie, isAuthConfigured, internalSecret, isInternalSecret } from './session-core.mjs';
+import { loadAuthEnv } from './auth-env.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -55,16 +57,53 @@ function logCounts(event, fields) {
   console.log(`[urus-chat] ${event} ${parts.join(' ')}`);
 }
 
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:3912',
+  'http://127.0.0.1:3912',
+];
+
+function allowedOrigins(authEnv) {
+  const extra = String(authEnv.URUS_CHAT_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((v) => v.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  return new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]);
+}
+
+/** Produksi same-origin tidak butuh CORS. Hanya origin terdaftar yang boleh membaca dengan cookie. */
+function setCorsHeaders(req, res, authEnv) {
+  res.setHeader('Vary', 'Origin');
+  const origin = headerText(req, 'origin');
+  if (!origin || !allowedOrigins(authEnv).has(origin)) return;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Access-Control-Request-Private-Network');
-  // Halaman production HTTPS perlu izin ini agar browser boleh membaca worker di loopback.
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
 }
 
+/** Cookie ikut terkirim otomatis, jadi permintaan tulis dari situs lain ditolak. */
+function isTrustedWrite(req, authEnv) {
+  if (req.method === 'GET' || req.method === 'HEAD') return true;
+  const origin = headerText(req, 'origin');
+  if (!origin || headerText(req, 'sec-fetch-site') === 'same-origin') return true;
+  if (allowedOrigins(authEnv).has(origin)) return true;
+  try {
+    return new URL(origin).host === headerText(req, 'host');
+  } catch {
+    return false;
+  }
+}
+
+/** Sesi pemilik (cookie) atau secret internal. Header X-Forwarded-* tidak memberi akses. */
+function isAuthorizedRequest(req, authEnv) {
+  if (isInternalSecret(headerText(req, INTERNAL_HEADER), authEnv)) return true;
+  return hasValidSessionCookie(headerText(req, 'cookie'), authEnv) && isTrustedWrite(req, authEnv);
+}
+
 function sendJson(res, statusCode, data) {
-  setCorsHeaders(res);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -73,8 +112,7 @@ function sendJson(res, statusCode, data) {
 }
 
 function sendText(res, statusCode, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
-  setCorsHeaders(res);
-  res.writeHead(statusCode, { 'Content-Type': contentType, ...extraHeaders });
+  res.writeHead(statusCode, { 'Content-Type': contentType, 'Cache-Control': 'no-store', ...extraHeaders });
   res.end(text);
 }
 
@@ -100,6 +138,7 @@ async function readJsonBody(req) {
 export function createAppServer(options = {}) {
   const port = Number(options.port || process.env.PORT || 3894);
   const env = options.env || defaultEnv;
+  const authEnv = options.authEnv || process.env;
   const store = options.store || createStore(options.storeOptions);
   const usagePath = options.usagePath || defaultUsagePath();
   const metaPath = options.metaPath || defaultMetaPath();
@@ -224,8 +263,8 @@ export function createAppServer(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
+      setCorsHeaders(req, res, authEnv);
       if (req.method === 'OPTIONS') {
-        setCorsHeaders(res);
         res.writeHead(204);
         res.end();
         return;
@@ -236,21 +275,20 @@ export function createAppServer(options = {}) {
       const method = req.method || 'GET';
 
       if (method === 'GET' && pathname === '/health') {
-        const s = store.getState();
-        return sendJson(res, 200, {
-          ok: true,
-          service: 'urus-chat-worker',
-          port,
-          geminiConfigured: env.hasGeminiKey(),
-          timestamp: new Date().toISOString(),
-          counts: {
-            conversations: s.conversations.length,
-            contacts: s.contacts.length,
-            leads: s.leads.length,
-            campaigns: s.campaigns.length,
-            chatbots: s.chatbots.length,
-          },
-        });
+        return sendJson(res, 200, { ok: true, status: 'ok' });
+      }
+
+      // Dua rute ini khusus proses lokal: dari luar tetap 403, lalu tetap wajib auth.
+      if (method === 'GET' && pathname === '/api/mcp/snapshot' && !isDirectLocalRequest(req)) {
+        return sendJson(res, 403, { error: 'Snapshot MCP hanya bisa dibaca langsung dari web server lokal.' });
+      }
+      if (method === 'POST' && pathname === '/api/wa/history-sync' && !isDirectLocalRequest(req)) {
+        return sendJson(res, 403, { error: 'Pemulihan riwayat hanya bisa dipicu langsung dari worker lokal.' });
+      }
+
+      // Gerbang semua data. Env belum dikonfigurasi = tidak ada cookie/secret yang valid.
+      if (/^\/api(\/|$)/.test(pathname) && !isAuthorizedRequest(req, authEnv)) {
+        return sendJson(res, 401, { error: 'Tidak berwenang. Silakan login.' });
       }
 
       if (method === 'GET' && pathname === '/api/bootstrap') {
@@ -380,9 +418,6 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/mcp/snapshot') {
-        if (!isDirectLocalRequest(req)) {
-          return sendJson(res, 403, { error: 'Snapshot MCP hanya bisa dibaca langsung dari web server lokal.' });
-        }
         const s = store.getState();
         return sendJson(
           res,
@@ -418,9 +453,6 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/wa/history-sync') {
-        if (!isDirectLocalRequest(req)) {
-          return sendJson(res, 403, { error: 'Pemulihan riwayat hanya bisa dipicu langsung dari worker lokal.' });
-        }
         const body = await readJsonBody(req);
         const sessions = waManager.listSessions(store.getState().waSessions);
         const targets = body.sessionId
@@ -800,6 +832,11 @@ const isDirectRun =
 
 if (isDirectRun) {
   const port = Number(process.env.PORT || 3894);
+  const host = process.env.HOST || '127.0.0.1';
+  loadAuthEnv();
+  if (!isAuthConfigured() || !internalSecret()) {
+    console.warn('[urus-chat] env login belum lengkap: akses data ditolak sampai secrets/auth.env diisi.');
+  }
   const sessionsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sessions');
   const lock = acquireProcessLock(sessionsDir);
   if (!lock.ok) {
@@ -828,7 +865,7 @@ if (isDirectRun) {
   process.on('SIGTERM', () => {
     void stop();
   });
-  server.listen(port, '0.0.0.0', () => {
+  server.listen(port, host, () => {
     console.log(`[Urus Chat Worker] Aktif di http://127.0.0.1:${port}`);
   });
 }

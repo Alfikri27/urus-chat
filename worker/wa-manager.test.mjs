@@ -13,6 +13,7 @@ import {
 } from './wa-manager.mjs';
 import { createStore } from './store.mjs';
 import { createAppServer } from './server.mjs';
+import { TEST_AUTH_ENV, authFetch as fetch } from './test-auth.mjs';
 import { createEnvManager } from './env.mjs';
 
 const FAST_TIMING = {
@@ -331,7 +332,7 @@ test('kirim keluar memanggil pengirim Baileys dan mencatat deliveredViaBaileys',
     geminiEnvPath: path.join(tmpDir, 'gemini.env'),
     channelsSecretPath: path.join(tmpDir, 'channels.json'),
   });
-  const app = createAppServer({
+  const app = createAppServer({ authEnv: TEST_AUTH_ENV,
     port: 0,
     env,
     store,

@@ -8,6 +8,7 @@ import { createEnvManager, maskSecret } from './env.mjs';
 import { createStore } from './store.mjs';
 import { createAiEngine } from './ai-engine.mjs';
 import { createAppServer } from './server.mjs';
+import { TEST_AUTH_ENV, authFetch as fetch } from './test-auth.mjs';
 
 const FAKE_GEMINI_SECRET = 'AIzaSyTESTSECRETKEY_DO_NOT_LEAK_9876';
 const FAKE_WA_TOKEN = 'EAAGm0PX4ZCpsBA_SUPER_SECRET_TOKEN_4321';
@@ -71,7 +72,7 @@ before(async () => {
     },
   });
 
-  appInstance = createAppServer({
+  appInstance = createAppServer({ authEnv: TEST_AUTH_ENV,
     port: 0,
     env,
     store,
@@ -101,7 +102,7 @@ test('1. GET /health mengembalikan status sehat dan tidak pernah membocorkan GEM
   const preflight = await fetch(`${baseUrl}/api/gemini/usage`, {
     method: 'OPTIONS',
     headers: {
-      Origin: 'https://urus-chat.vercel.app',
+      Origin: 'http://localhost:3000',
       'Access-Control-Request-Method': 'GET',
       'Access-Control-Request-Private-Network': 'true',
     },
@@ -111,8 +112,7 @@ test('1. GET /health mengembalikan status sehat dan tidak pernah membocorkan GEM
   const res = await api('/health');
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);
-  assert.equal(res.json.service, 'urus-chat-worker');
-  assert.equal(res.json.geminiConfigured, true);
+  assert.deepEqual(res.json, { ok: true, status: 'ok' });
   assert.equal(res.text.includes(FAKE_GEMINI_SECRET), false);
 });
 

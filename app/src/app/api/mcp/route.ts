@@ -1,4 +1,4 @@
-import { discovery, handleMcpPost } from '@/lib/mcp-server';
+import { discovery, handleMcpPost, isAuthorized } from '@/lib/mcp-server';
 import { createMcpServer, loadLiveWorkerSnapshot } from '@/lib/mcp-data';
 
 export const dynamic = 'force-dynamic';
@@ -8,6 +8,9 @@ export const revalidate = 0;
 const server = createMcpServer(loadLiveWorkerSnapshot);
 
 export function GET(req: Request) {
+  if (!isAuthorized(req, process.env.URUS_CHAT_MCP_TOKEN)) {
+    return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'www-authenticate': 'Bearer', 'cache-control': 'no-store' } });
+  }
   return discovery(server, req);
 }
 

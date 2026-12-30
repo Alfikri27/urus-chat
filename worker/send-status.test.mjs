@@ -8,6 +8,7 @@ import { createWaManager, describeSendError, socketState } from './wa-manager.mj
 import { resolveMessageIdentity } from './wa-history.mjs';
 import { createStore } from './store.mjs';
 import { createAppServer } from './server.mjs';
+import { TEST_AUTH_ENV, authFetch as fetch } from './test-auth.mjs';
 
 const TIMING = {
   restartDelayMs: 20, reconnectBaseMs: 20, reconnectMaxMs: 40, reconnectJitterMs: 0,
@@ -100,7 +101,7 @@ async function setup(mode = 'ack') {
     leads: [], campaigns: [], chatbots: [], quickReplies: [], interactiveMessages: [],
   }));
   const store = createStore({ dataFile });
-  const { server } = createAppServer({
+  const { server } = createAppServer({ authEnv: TEST_AUTH_ENV,
     store, waManager: manager, restoreWaSessions: false,
     usagePath: path.join(dir, 'usage.json'), metaPath: path.join(dir, 'meta.json'),
   });

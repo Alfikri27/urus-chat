@@ -11,7 +11,8 @@ function isLoopbackHost(host: string): boolean {
 
 export function getDefaultWorkerUrl(): string {
   if (typeof window === 'undefined') return LOCAL_WORKER_URL;
-  if (isLoopbackHost(window.location.hostname)) return LOCAL_WORKER_URL;
+  // Lokal: pakai hostname yang sama dengan halaman supaya cookie sesi ikut terkirim.
+  if (isLoopbackHost(window.location.hostname)) return `http://${window.location.hostname}:3894`;
   return window.location.origin + PRODUCTION_WORKER_PATH;
 }
 
@@ -32,6 +33,11 @@ export function getSavedWorkerUrl(): string {
   if (!saved) return fallback;
   // Halaman produksi tidak boleh memakai worker loopback (tidak terjangkau dari HP bro).
   if (!isLoopbackHost(window.location.hostname) && isLoopbackUrl(saved)) return fallback;
+  if (isLoopbackHost(window.location.hostname) && isLoopbackUrl(saved)) {
+    const url = new URL(saved);
+    url.hostname = window.location.hostname;
+    return url.toString().replace(/\/+$/, '');
+  }
   return saved;
 }
 
@@ -41,6 +47,23 @@ export function setSavedWorkerUrl(url: string): string {
     window.localStorage.setItem(WORKER_URL_KEY, normalized);
   }
   return normalized;
+}
+
+let checkingSession = false;
+
+/** Worker membalas 401: pindah ke /login hanya bila sesi web memang sudah habis (mencegah putaran). */
+async function handleUnauthorized(): Promise<void> {
+  if (typeof window === 'undefined' || checkingSession) return;
+  checkingSession = true;
+  try {
+    const res = await fetch('/api/auth/session', { cache: 'no-store' });
+    const body = await res.json();
+    if (body?.authenticated === false) window.location.replace('/login');
+  } catch {
+    // jaringan terputus: coba lagi pada polling berikutnya
+  } finally {
+    checkingSession = false;
+  }
 }
 
 export async function workerRequest<T>(
@@ -55,6 +78,7 @@ export async function workerRequest<T>(
     const res = await fetch(baseUrl.replace(/\/+$/, '') + path, {
       ...init,
       cache: 'no-store',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-cache',
@@ -63,6 +87,7 @@ export async function workerRequest<T>(
       signal: controller.signal,
     });
     if (!res.ok) {
+      if (res.status === 401) void handleUnauthorized();
       let msg = 'HTTP ' + res.status;
       try {
         const body = await res.json();

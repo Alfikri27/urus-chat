@@ -1,4 +1,5 @@
 import { maskEmail, maskName, scrub } from './mcp-mask.mjs';
+import { INTERNAL_HEADER, internalSecret } from './session-core.mjs';
 import { EMPTY_INPUT, LIST_INPUT, num, paging, type McpServerDef, type Row } from './mcp-server';
 
 /** Membaca snapshot mentah. Diinjeksi supaya bisa diuji tanpa file. */
@@ -16,7 +17,8 @@ export const loadLiveWorkerSnapshot: LoadSnapshot = async () => {
       const res = await fetch(`${base.replace(/\/+$/, '')}/api/mcp/snapshot`, {
         method: 'GET',
         cache: 'no-store',
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/json', [INTERNAL_HEADER]: internalSecret() },
+        redirect: 'error',
       });
       if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
       return await res.json();

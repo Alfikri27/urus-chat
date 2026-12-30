@@ -108,7 +108,14 @@ export function buildSnapshot(state, now = new Date(), { revealPhones = false } 
 }
 
 async function main() {
-  const res = await fetch(SOURCE_URL, { signal: AbortSignal.timeout(15_000) });
+  // Impor di sini supaya salinan buildSnapshot di /opt/worker tidak butuh modul auth.
+  const { loadAuthEnv } = await import('./auth-env.mjs');
+  const { INTERNAL_HEADER, internalSecret } = await import('./session-core.mjs');
+  loadAuthEnv();
+  const res = await fetch(SOURCE_URL, {
+    headers: { [INTERNAL_HEADER]: internalSecret() },
+    signal: AbortSignal.timeout(15_000),
+  });
   if (!res.ok) throw new Error(`Worker membalas HTTP ${res.status}`);
   const state = await res.json();
   // Jangan menimpa snapshot lama dengan balasan yang bentuknya salah.
