@@ -53,16 +53,18 @@ function AccountCard({
                 connected ? 'bg-[#DCFCE7] text-[#15803D]' : 'bg-[#FEE2E2] text-[#B91C1C]'
               }`}
             >
-              {connected ? 'Terhubung' : 'Terputus'}
+              {connected ? 'Terhubung' : session.status === 'connecting' ? 'Menyambung' : 'Terputus'}
             </span>
           </div>
           <p className="truncate text-[11px] font-medium text-[#374151]">{session.phone || 'Nomor belum tersedia'}</p>
           <p className={`min-w-0 break-words text-[11px] ${connected ? 'text-[#4B5563]' : 'text-[#B91C1C]'}`}>
             {connected
-              ? `${session.online === false ? 'Offline' : 'Online'} · Tersambung sejak ${
+              ? `Tersambung sejak ${
                   session.connectedSince ? formatWibConnectedSince(session.connectedSince) : '-'
                 }`
-              : 'Offline · Hubungkan ulang WhatsApp untuk menerima pesan.'}
+              : session.status === 'connecting'
+                ? 'Sedang menyambungkan ulang. Pesan belum bisa dikirim.'
+                : 'Hubungkan ulang WhatsApp untuk menerima pesan.'}
           </p>
           {!connected && (session.lastError || session.lastDisconnectAt) && (
             <p className="min-w-0 break-words text-[11px] text-[#991B1B]" data-testid={`wa-disconnect-reason-${session.id}`}>

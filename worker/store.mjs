@@ -157,6 +157,7 @@ export function createStore(options = {}) {
           state = parsed;
           if (!state.historySync || typeof state.historySync !== 'object') state.historySync = {};
           if (!state.lidPhoneMap || typeof state.lidPhoneMap !== 'object') state.lidPhoneMap = {};
+          normalizeOutgoingStatuses();
           return state;
         }
       }
@@ -166,6 +167,22 @@ export function createStore(options = {}) {
     state = createSeedData();
     save();
     return state;
+  }
+
+  /** Pesan lama yang gagal atau menggantung tidak boleh tampil seperti terkirim. */
+  function normalizeOutgoingStatuses() {
+    for (const conv of state.conversations) {
+      for (const msg of conv.messages || []) {
+        if (msg.senderType !== 'agent' || msg.isInternal) continue;
+        if (msg.status === 'pending') {
+          msg.status = 'failed';
+          msg.deliveredViaBaileys = false;
+          msg.deliveryError = msg.deliveryError || 'unconfirmed';
+        } else if (msg.status === 'sent' && msg.deliveredViaBaileys === false) {
+          msg.status = 'failed';
+        }
+      }
+    }
   }
 
   function save() {
@@ -264,8 +281,9 @@ export function createStore(options = {}) {
       media: payload.media || undefined,
       interactive: payload.interactive || undefined,
       templateName: payload.templateName || undefined,
-      status: senderType === 'customer' ? 'delivered' : 'sent',
+      status: payload.status || (senderType === 'customer' ? 'delivered' : 'sent'),
       isInternal,
+      ...(payload.clientMessageId ? { clientMessageId: String(payload.clientMessageId).slice(0, 80) } : {}),
       createdAt: payload.createdAt || new Date().toISOString(),
       ...(payload.waMessageId ? { waMessageId: String(payload.waMessageId) } : {}),
       ...(payload.deliveredViaBaileys !== undefined
@@ -401,16 +419,91 @@ export function createStore(options = {}) {
     if (!conv) return null;
     const msg = (conv.messages || []).find((m) => m.id === messageId);
     if (!msg) return null;
-    msg.deliveredViaBaileys = Boolean(delivery.deliveredViaBaileys);
     if (delivery.waMessageId) msg.waMessageId = String(delivery.waMessageId);
     if (delivery.deliveredViaBaileys) {
-      msg.status = 'sent';
-      delete msg.deliveryError;
-    } else if (delivery.reason) {
-      msg.deliveryError = String(delivery.reason);
+      setOutgoingStatus(msg, 'sent');
+    } else if (!delivery.pending) {
+      setOutgoingStatus(msg, 'failed', delivery.reason || 'send-failed');
     }
     save();
     return { conversation: conv, message: msg };
+  }
+
+  const STATUS_RANK = { pending: 0, failed: 1, sent: 2, delivered: 3, read: 4 };
+
+  function setOutgoingStatus(msg, status, reason) {
+    const current = msg.status;
+    if (status === 'failed') {
+      // Bukti sampai/dibaca tidak boleh ditimpa oleh error yang terlambat.
+      if (current === 'delivered' || current === 'read') return false;
+      msg.status = 'failed';
+      msg.deliveredViaBaileys = false;
+      msg.deliveryError = String(reason || 'send-failed');
+      return true;
+    }
+    if ((STATUS_RANK[status] ?? -1) < (STATUS_RANK[current] ?? -1)) return false;
+    msg.status = status;
+    msg.deliveredViaBaileys = true;
+    delete msg.deliveryError;
+    return true;
+  }
+
+  /** Tandai pesan sedang dikirim. Mengembalikan null bila sudah dikirim/terkirim. */
+  function beginDelivery(conversationId, messageId, { waMessageId, waSessionId } = {}) {
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    const msg = (conv?.messages || []).find((m) => m.id === messageId);
+    if (!msg) return null;
+    msg.status = 'pending';
+    msg.pendingSince = new Date().toISOString();
+    delete msg.deliveredViaBaileys;
+    delete msg.deliveryError;
+    if (waMessageId) msg.waMessageId = String(waMessageId);
+    if (waSessionId && !conv.waSessionId) conv.waSessionId = waSessionId;
+    save();
+    return { conversation: conv, message: msg };
+  }
+
+  function findOutgoingByWaId(waMessageId) {
+    const id = String(waMessageId || '');
+    if (!id) return null;
+    for (const conv of state.conversations) {
+      const message = (conv.messages || []).find((m) => m.waMessageId === id && m.senderType === 'agent');
+      if (message) return { conversation: conv, message };
+    }
+    return null;
+  }
+
+  /** Konfirmasi nyata dari WhatsApp: ack server, receipt sampai/dibaca, atau penolakan. */
+  function applyMessageStatus({ waMessageId, status, errorCode } = {}) {
+    if (!(status in STATUS_RANK) || status === 'pending') return null;
+    const found = findOutgoingByWaId(waMessageId);
+    if (!found) return null;
+    const before = found.message.status;
+    const reason = errorCode ? `rejected-${errorCode}` : 'rejected';
+    if (setOutgoingStatus(found.message, status, reason) && before !== found.message.status) save();
+    return found;
+  }
+
+  function expirePendingMessages(maxAgeMs = 90000, now = Date.now()) {
+    let expired = 0;
+    for (const conv of state.conversations) {
+      for (const msg of conv.messages || []) {
+        if (msg.senderType !== 'agent' || msg.status !== 'pending') continue;
+        const since = Date.parse(msg.pendingSince || msg.createdAt || '') || 0;
+        if (now - since < maxAgeMs) continue;
+        setOutgoingStatus(msg, 'failed', 'unconfirmed');
+        expired += 1;
+      }
+    }
+    if (expired) save();
+    return expired;
+  }
+
+  function findMessageByClientId(conversationId, clientMessageId) {
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    const key = String(clientMessageId || '').slice(0, 80);
+    const message = key ? (conv?.messages || []).find((m) => m.clientMessageId === key) : null;
+    return message ? { conversation: conv, message } : null;
   }
 
   function upsertWaContact(payload = {}, options = {}) {
@@ -472,10 +565,13 @@ export function createStore(options = {}) {
     const remoteJid = String(payload.remoteJid || '');
     if (shouldIgnoreChatJid(remoteJid) && remoteJid) return null;
     if (waMessageId) {
-      const existing = findMessageByWaId(waMessageId, {
-        sessionId: payload.sessionId,
-        remoteJid,
-      });
+      // Gema pesan keluar kita sendiri bisa memakai alamat LID/PN yang berbeda.
+      const existing =
+        (payload.fromMe ? findOutgoingByWaId(waMessageId) : null) ||
+        findMessageByWaId(waMessageId, {
+          sessionId: payload.sessionId,
+          remoteJid,
+        });
       if (existing) {
         return { ...existing, duplicate: true };
       }
@@ -533,6 +629,7 @@ export function createStore(options = {}) {
       text: payload.text,
       type: payload.type || 'text',
       waMessageId: waMessageId || undefined,
+      status: fromMe && ['delivered', 'read'].includes(payload.status) ? payload.status : undefined,
       createdAt: payload.timestamp,
       fromHistory,
       skipSave: true,
@@ -659,6 +756,7 @@ export function createStore(options = {}) {
         waMessageId: msg.key?.id || '',
         timestamp: timestampToIso(msg.messageTimestamp),
         fromMe: Boolean(msg.key?.fromMe),
+        status: Number(msg.status) === 3 ? 'delivered' : Number(msg.status) >= 4 ? 'read' : undefined,
         fromHistory: true,
         source: 'history',
         skipSave: true,
@@ -1533,6 +1631,11 @@ export function createStore(options = {}) {
     updateConversation,
     addMessage,
     markMessageDelivery,
+    beginDelivery,
+    applyMessageStatus,
+    expirePendingMessages,
+    findMessageByClientId,
+    findOutgoingByWaId,
     receiveIncomingWaMessage,
     upsertWaContact,
     ingestMessagingHistory,

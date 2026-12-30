@@ -61,3 +61,18 @@ Lokasi Proyek: `C:\kerja\urus-chat\`
 - Deploy ke https://uruschat.online setelah backup /home/ubuntu/backups-ac201/*-disconnect-20261229-143542.tgz. Hanya urus-chat-worker dan urus-chat-web di-restart.
 - Tes: worker 56/56, app 19/19, typecheck dan build lulus. Playwright live 360/390/1280 tanpa overflow dan tanpa error; strip membuka QR.
 - WhatsApp masih menunggu pengguna scan QR baru di https://uruschat.online. Tidak ada pesan WhatsApp yang dikirim.
+
+## [30 Des 2026 10:40 WIB] AC-134 Urus Chat: WhatsApp SSCDigital.id terputus dan QR tidak muncul — DIPERBAIKI, menunggu scan pemilik
+- Gejala: akun SSCDigital.id (+6285151126578) Terputus kode 401 sejak 09.17 WIB; modal Sambungkan terus "Menunggu QR Baileys...".
+- Cron pembersih AC-132 (17 * * * *) BUKAN penyebab: logout 401 pertama tercatat 09.15.52 WIB, sebelum cron 09.17.01. Versi cron saat 09.17 hanya menghapus media Local Bot API > 3 jam dan /tmp ubt-stream-*/ubt-sync-* > 12 jam; log 09.17 dan 10.17 mencatat 0 file. Versi 09.25 menambah sisa tmp downloader streaming-*, /tmp urus-thumb-*, /tmp urus-klip-*.mp4 > 24 jam. Tidak menyentuh /opt/urus-chat-worker/sessions; arsip sesi, profil-wa Urus CS, data bot, dan cookies downloader masih ada. Cron tidak diubah.
+- Akar masalah: setelah QR dipindai, WhatsApp menutup socket dengan 515 (restart required), tetapi worker menganggapnya QR ditutup (qr-close) dan tidak menyambung ulang. Klik Sambungkan berikutnya memakai creds setengah jadi (sudah punya "me"), ditolak 401 tanpa QR. Percobaan 10.27 WIB dari diagnosis juga berakhir 401 tanpa QR.
+- Perbaikan (Claude Code CLI Sonnet): commit 9f9610b (515 saat QR -> sambung ulang) dan 0b41187 (Sambungkan setelah 401 selalu mengarsipkan kredensial basi berdasarkan sidecar; 401 tanpa QR -> arsip + QR baru sekali). Push origin/main. Tes worker 64/64 lulus.
+- Deploy 10.33 WIB: hanya /opt/urus-chat-worker/wa-manager.mjs disalin, hanya PM2 urus-chat-worker di-restart. Backup /home/ubuntu/backups-ac201/urus-chat-worker-ac134-20261230-103337.tgz.
+- Verifikasi: connect 10.33.55 WIB -> archive -> QR tampil dan diperbarui tiap 20 detik sampai kedaluwarsa 10.36.38 WIB. Playwright 390px: modal menampilkan QR; setelah kedaluwarsa, klik Sambungkan lagi memunculkan QR baru (10.37.32 WIB). Tidak ada scan dan tidak ada pesan WhatsApp dikirim.
+- Berikutnya: bro scan QR di https://uruschat.online (Sambungkan). Jika QR kedaluwarsa, tutup modal lalu tekan Sambungkan lagi. Sisa kecil: setelah QR kedaluwarsa modal kembali menulis "Menunggu QR Baileys..." tanpa keterangan.
+
+## [30 Des 2026 11:00 WIB] AC-135 Urus Chat: pesan keluar gagal "bad-request" — diperbaiki di repo, BELUM deploy
+- Akar masalah: Baileys 6.7.24 ditolak WhatsApp (bad-request) saat mengambil kunci enkripsi memakai alamat nomor telepon; upgrade ke 7.3.1 (alamat LID). Belum dibuktikan dengan kirim sungguhan.
+- Status pesan kini pending/sent/delivered/read/gagal berdasarkan ack dan receipt WhatsApp, ada tombol Coba lagi (ID pesan sama, tidak dobel). Pesan lama deliveredViaBaileys=false tampil gagal, tidak dikirim ulang otomatis.
+- Status akun mengikuti soket sebenarnya; label Online/Offline dihapus. Log error kirim aman ditambahkan.
+- Tes worker 72/72, app 23/23, typecheck, build, Playwright 390/1280 lulus. Cara deploy ada di ac135/result-send.md (npm ci di worker wajib).

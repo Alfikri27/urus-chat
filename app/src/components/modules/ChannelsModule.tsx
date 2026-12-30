@@ -517,7 +517,7 @@ export function ChannelsModule({
                                   </span>
                                 ) : (
                                   <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[10px] font-bold uppercase text-[#6B7280]">
-                                    {session.status}
+                                    {session.status === 'connecting' ? 'Menyambung' : session.status === 'qr' ? 'Scan QR' : 'Terputus'}
                                   </span>
                                 )}
                               </div>
@@ -529,7 +529,6 @@ export function ChannelsModule({
                                     Tersambung sejak{' '}
                                     {session.connectedSince ? formatWibDateShort(session.connectedSince) : '-'}
                                   </div>
-                                  <div>Status: {session.online === false ? 'Offline' : 'Online'}</div>
                                   <div>Worker Port {session.workerPort || 3894}</div>
                                 </div>
                               ) : (

@@ -55,8 +55,11 @@ export function isWithinHistoryWindow(isoOrTs, now = Date.now(), windowMs = HIST
 
 export function resolveMessageIdentity(msg = {}, lidMap = {}) {
   const remoteJid = String(msg?.key?.remoteJid || msg?.remoteJid || '');
-  const senderPn = msg?.key?.senderPn || msg?.key?.participantPn || msg?.senderPn || '';
-  const senderLid = msg?.key?.senderLid || msg?.senderLid || '';
+  // Baileys 7 menaruh alamat alternatif (PN <-> LID) di remoteJidAlt.
+  const alt = String(msg?.key?.remoteJidAlt || '').replace(/:\d+@/, '@');
+  const senderPn =
+    msg?.key?.senderPn || msg?.key?.participantPn || msg?.senderPn || (isPhoneJid(alt) ? alt : '');
+  const senderLid = msg?.key?.senderLid || msg?.senderLid || (isLidJid(alt) ? alt : '');
   const mappedPhone = lidMap[remoteJid] || lidMap[senderLid] || '';
   let phone = '';
   if (isPhoneJid(remoteJid)) phone = phoneFromJid(remoteJid);

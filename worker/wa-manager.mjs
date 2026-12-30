@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import pino from 'pino';
@@ -192,6 +193,57 @@ export function shouldIgnoreIncomingMessage(msg) {
   return false;
 }
 
+/** Status soket yang sebenarnya. Baileys memakai isOpen/isConnecting, bukan readyState. */
+export function socketState(sock) {
+  if (!sock) return 'closed';
+  const ws = sock.ws;
+  if (!ws) return 'open';
+  if (typeof ws.isOpen === 'boolean') {
+    if (ws.isOpen) return 'open';
+    return ws.isConnecting ? 'connecting' : 'closed';
+  }
+  if (ws.readyState === 0) return 'connecting';
+  if (ws.readyState === 2 || ws.readyState === 3) return 'closed';
+  return 'open';
+}
+
+/** Peta status WebMessageInfo WhatsApp ke status pesan aplikasi. */
+export function deliveryStatusFromWa(status) {
+  if (status === null || status === undefined || status === '') return '';
+  const code = Number(status);
+  if (code === 0) return 'failed';
+  if (code === 2) return 'sent';
+  if (code === 3) return 'delivered';
+  if (code === 4 || code === 5) return 'read';
+  return '';
+}
+
+function jidKind(jid) {
+  const value = String(jid || '');
+  if (value.endsWith('@s.whatsapp.net')) return 'pn';
+  if (value.endsWith('@lid')) return 'lid';
+  return 'other';
+}
+
+/** Info error kirim tanpa JID, nomor, secret, atau isi pesan. */
+export function describeSendError(err, body = '') {
+  const info = describeSafeError(err);
+  let message = info.message;
+  if (body && message.includes(body)) message = message.split(body).join('[text]');
+  const frames = String(err?.stack || '')
+    .split('\n')
+    .filter((line) => /^\s+at /.test(line));
+  const frame = frames.find((line) => /baileys|libsignal|wa-manager/i.test(line)) || frames[0] || '';
+  const source = frame.match(/([\w.-]+\.[cm]?js):(\d+)/);
+  return {
+    name: info.name,
+    code: info.statusCode === '' ? 'none' : info.statusCode,
+    serverCode: Number.isFinite(Number(err?.data)) ? Number(err.data) : 'none',
+    message,
+    source: source ? `${source[1]}:${source[2]}` : 'unknown',
+  };
+}
+
 export function createWaManager(options = {}) {
   const sessionsDir = options.sessionsDir || DEFAULT_SESSIONS_DIR;
   const workerPort = Number(options.workerPort || WORKER_PORT);
@@ -219,6 +271,7 @@ export function createWaManager(options = {}) {
     historyFetchCount: 50,
     historyConversationFetchLimit: 80,
     historyContactFetchLimit: 20,
+    ackTimeoutMs: 8000,
     ...(options.timing || {}),
   };
 
@@ -263,6 +316,7 @@ export function createWaManager(options = {}) {
   const sendQueues = new Map();
   const reconnectTimers = new Map();
   let watchdogTimer = null;
+  const ackWaiters = new Map();
   let baileysModule = null;
   let shuttingDown = false;
   // Naik setiap folder sesi diarsipkan, agar socket lama tidak menulis ulang kredensial basi.
@@ -495,7 +549,10 @@ export function createWaManager(options = {}) {
   }
 
   function publicSessionView(entry) {
-    const status = entry.status || 'disconnected';
+    let status = entry.status || 'disconnected';
+    const liveState = socketState(sockets.get(entry.id));
+    // Jangan pernah melaporkan "Terhubung" bila soket sebenarnya tidak terbuka.
+    if (status === 'connected' && liveState !== 'open') status = 'connecting';
     const connected = status === 'connected';
     let lastError = entry.lastError || null;
     let lastDisconnectAt = entry.lastDisconnectAt || null;
@@ -524,7 +581,7 @@ export function createWaManager(options = {}) {
       profileName: entry.profileName || '',
       profilePicUrl: entry.profilePicUrl || null,
       connectedSince: entry.connectedSince || null,
-      online: Boolean(entry.online),
+      online: connected,
       workerPort: entry.workerPort || WORKER_PORT,
     };
   }
@@ -641,8 +698,7 @@ export function createWaManager(options = {}) {
       const meta = ensureMeta(id);
       if (meta.stoppedManually || meta.needsRescan) continue;
       const sock = sockets.get(id);
-      const readyState = sock?.ws?.readyState;
-      const socketDead = !sock || readyState === 2 || readyState === 3;
+      const socketDead = socketState(sock) === 'closed';
       const waitingQr = entry.status === 'qr';
       if (waitingQr) {
         if (socketDead && !meta.opening && !reconnectTimers.has(id)) {
@@ -661,8 +717,6 @@ export function createWaManager(options = {}) {
           try {
             await sock.sendPresenceUpdate('unavailable');
             meta.presenceUnavailable = true;
-            entry.online = false;
-            emitStatus(id);
           } catch {
             // presence opsional
           }
@@ -745,7 +799,7 @@ export function createWaManager(options = {}) {
         ...publicSessionView(rt),
         name: s.name || rt?.name || id,
         phone: rt?.phone || s.phone || '',
-        status: rt?.status || s.status || 'disconnected',
+        status: rt ? publicSessionView(rt).status : s.status || 'disconnected',
       });
     }
     for (const [id, rt] of runtimeState.entries()) {
@@ -1047,9 +1101,7 @@ export function createWaManager(options = {}) {
     }
     const live = sockets.get(id);
     const entry = runtimeState.get(id);
-    const readyState = live?.ws?.readyState;
-    const socketOpen = readyState === undefined || readyState === 1;
-    return Boolean(live && live === sock && entry?.status === 'connected' && socketOpen);
+    return Boolean(live && live === sock && entry?.status === 'connected' && socketState(live) === 'open');
   }
 
   async function requestFullHistoryIfEmpty(id, sock) {
@@ -1242,6 +1294,50 @@ export function createWaManager(options = {}) {
     }
   }
 
+  function emitMessageStatus(id, waMessageId, status, errorCode = '') {
+    if (status === 'failed') {
+      logCounts('send-rejected', { session: id, code: errorCode || 'unknown', source: 'server-ack' });
+    }
+    try {
+      ensureMeta(id).handlers?.onMessageStatus?.({
+        sessionId: id,
+        waMessageId,
+        status,
+        ...(errorCode ? { errorCode: String(errorCode) } : {}),
+      });
+    } catch {
+      logCounts('sync-error', { event: 'message-status', count: 1 });
+    }
+  }
+
+  function waitForAck(waMessageId) {
+    let done;
+    const promise = new Promise((resolve) => {
+      const timer = setTimeout(() => done(null), timing.ackTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      done = (result) => {
+        clearTimeout(timer);
+        ackWaiters.delete(waMessageId);
+        resolve(result);
+      };
+      ackWaiters.set(waMessageId, done);
+    });
+    return { promise, cancel: () => done(null) };
+  }
+
+  /** ID pesan dibuat sebelum kirim agar kirim ulang tidak menggandakan pesan di penerima. */
+  async function createMessageId(sessionId) {
+    const sock = sockets.get(sanitizeSessionId(sessionId));
+    try {
+      const baileys = await getBaileys();
+      const made = baileys.generateMessageIDV2?.(sock?.user?.id);
+      if (made) return made;
+    } catch {
+      // pakai ID lokal
+    }
+    return `3EB0${randomBytes(9).toString('hex').toUpperCase()}`;
+  }
+
   async function openSocket(session, handlers = {}, { reconnect = false } = {}) {
     const id = sanitizeSessionId(session.id);
     const entry = ensureRuntimeEntry({ ...session, id });
@@ -1303,6 +1399,11 @@ export function createWaManager(options = {}) {
         keepAliveIntervalMs: 30000,
         syncFullHistory: true,
         shouldSyncHistoryMessage: () => true,
+        // Dipakai Baileys bila penerima meminta pesan dikirim ulang (retry receipt).
+        getMessage: async (key) => {
+          const text = await meta.handlers?.getOutgoingText?.(key?.id || '');
+          return text ? { conversation: text } : undefined;
+        },
       });
 
       sockets.set(id, sock);
@@ -1469,6 +1570,24 @@ export function createWaManager(options = {}) {
         }
       });
 
+      // Ack server untuk pesan keluar: tanpa atribut error berarti WhatsApp menerima pesan.
+      sock.ws?.on?.('CB:ack,class:message', (node) => {
+        const waMessageId = node?.attrs?.id || '';
+        if (!waMessageId) return;
+        const errorCode = node.attrs.error || '';
+        ackWaiters.get(waMessageId)?.({ errorCode });
+        emitMessageStatus(id, waMessageId, errorCode ? 'failed' : 'sent', errorCode);
+      });
+      sock.ev.on('messages.update', (updates) => {
+        for (const item of updates || []) {
+          if (!item?.key?.fromMe || !item.key.id) continue;
+          const status = deliveryStatusFromWa(item.update?.status);
+          if (!status) continue;
+          const errorCode = status === 'failed' ? item.update?.messageStubParameters?.[0] || '' : '';
+          if (status === 'failed') ackWaiters.get(item.key.id)?.({ errorCode: errorCode || 'error' });
+          emitMessageStatus(id, item.key.id, status, errorCode);
+        }
+      });
       sock.ev.on('messages.upsert', (upsert) => {
         void handleIncomingUpsert(id, sock, upsert);
       });
@@ -1487,8 +1606,9 @@ export function createWaManager(options = {}) {
       sock.ev.on('contacts.update', (contacts) => {
         void handleContacts(id, contacts, 'update');
       });
-      sock.ev.on('chats.phoneNumberShare', (share) => {
-        void ensureMeta(id).handlers?.onPhoneShare?.({ sessionId: id, ...share });
+      sock.ev.on('lid-mapping.update', (mapping) => {
+        if (!mapping?.lid || !mapping?.pn) return;
+        void ensureMeta(id).handlers?.onPhoneShare?.({ sessionId: id, lid: mapping.lid, jid: mapping.pn });
       });
 
       meta.opening = false;
@@ -1674,29 +1794,46 @@ export function createWaManager(options = {}) {
       }
 
       const retryDelays = timing.retryDelaysMs || [2000, 5000, 10000];
+      const waMessageId = String(options.messageId || '') || (await createMessageId(id));
       let lastError = null;
       for (let attempt = 0; attempt < 3; attempt += 1) {
+        const liveSock = sockets.get(id);
+        if (!liveSock || runtimeState.get(id)?.status !== 'connected' || socketState(liveSock) !== 'open') {
+          return { deliveredViaBaileys: false, reason: 'session-not-connected', waMessageId };
+        }
         try {
-          const liveSock = sockets.get(id);
-          if (!liveSock || runtimeState.get(id)?.status !== 'connected') {
-            return { deliveredViaBaileys: false, reason: 'session-not-connected' };
-          }
+          await liveSock.sendPresenceUpdate?.('composing', jid);
+        } catch {
+          // presence opsional
+        }
+        const canAwaitAck = typeof liveSock.ws?.on === 'function';
+        const ack = canAwaitAck ? waitForAck(waMessageId) : null;
+        try {
+          const sent = await liveSock.sendMessage(jid, { text: body }, { messageId: waMessageId });
           try {
-            await liveSock.sendPresenceUpdate?.(jid, 'composing');
-          } catch {
-            // presence opsional
-          }
-          const sent = await liveSock.sendMessage(jid, { text: body });
-          try {
-            await liveSock.sendPresenceUpdate?.(jid, 'paused');
+            await liveSock.sendPresenceUpdate?.('paused', jid);
           } catch {
             // presence opsional
           }
           meta.lastSendAt = Date.now();
           touch(id);
-          return { deliveredViaBaileys: true, jid, waMessageId: sent?.key?.id || '' };
+          const finalId = sent?.key?.id || waMessageId;
+          if (!ack) return { deliveredViaBaileys: true, jid, waMessageId: finalId };
+          const result = await ack.promise;
+          if (!result) return { deliveredViaBaileys: false, pending: true, jid, waMessageId: finalId };
+          if (result.errorCode) {
+            return {
+              deliveredViaBaileys: false,
+              reason: `rejected-${result.errorCode}`,
+              jid,
+              waMessageId: finalId,
+            };
+          }
+          return { deliveredViaBaileys: true, jid, waMessageId: finalId };
         } catch (err) {
+          ack?.cancel();
           lastError = err;
+          logCounts('send-error', { session: id, attempt: attempt + 1, jid: jidKind(jid), ...describeSendError(err, body) });
           if (attempt < 2) {
             await sleep(retryDelays[attempt] || retryDelays[retryDelays.length - 1] || 2000);
           }
@@ -1704,7 +1841,8 @@ export function createWaManager(options = {}) {
       }
       return {
         deliveredViaBaileys: false,
-        reason: lastError?.message || 'send-failed',
+        reason: describeSendError(lastError, body).message || 'send-failed',
+        waMessageId,
       };
     } finally {
       release();
@@ -1738,6 +1876,7 @@ export function createWaManager(options = {}) {
     restoreSessions,
     disconnectSession,
     sendTextMessage,
+    createMessageId,
     recoverHistory: async (sessionId) => {
       const id = sanitizeSessionId(sessionId);
       const sock = sockets.get(id);

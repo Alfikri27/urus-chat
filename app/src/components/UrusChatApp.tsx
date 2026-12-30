@@ -53,6 +53,8 @@ import {
   workerRequest,
 } from '@/lib/api-client';
 import { ConfirmModal } from './ConfirmModal';
+import { mergeLocalOutgoing } from '@/lib/delivery';
+import type { ChatMessage } from '@/lib/types';
 import { notifyGeminiUsageChanged } from '@/lib/gemini-cost';
 import { InboxModule } from './modules/InboxModule';
 import { WaAccountBanner } from './WaAccountBanner';
@@ -160,14 +162,27 @@ export function UrusChatApp() {
   // Poll sesi WhatsApp agar QR Baileys live muncul dan status tersambung terbarui.
   useEffect(() => {
     if (!workerOnline) return;
+    let failures = 0;
     const timer = setInterval(async () => {
       try {
         const res = await workerRequest<{ waSessions: AppDataState['waSessions'] }>(workerUrl, '/api/wa/sessions', { method: 'GET' }, 5000);
         if (res && Array.isArray(res.waSessions)) {
+          failures = 0;
           setState((prev) => ({ ...prev, waSessions: res.waSessions }));
         }
       } catch {
-        // abaikan gangguan sesaat
+        // gangguan sesaat diabaikan; setelah tiga kali, status tidak boleh tetap "Terhubung"
+        failures += 1;
+        if (failures >= 3) {
+          setState((prev) => ({
+            ...prev,
+            waSessions: prev.waSessions.map((s) =>
+              s.status === 'connected'
+                ? { ...s, status: 'disconnected' as const, online: false, lastError: 'Server WhatsApp tidak terjangkau.' }
+                : s
+            ),
+          }));
+        }
       }
     }, 2500);
     return () => clearInterval(timer);
@@ -185,7 +200,7 @@ export function UrusChatApp() {
         setState((prev) => ({
           ...prev,
           conversations: Array.isArray(convRes.conversations)
-            ? convRes.conversations
+            ? mergeLocalOutgoing(prev.conversations, convRes.conversations)
                 .map((c) => ({
                   ...c,
                   messages: [...(c.messages || [])].sort(
@@ -257,6 +272,66 @@ export function UrusChatApp() {
     }
   }
 
+  async function refreshConversations() {
+    const convRes = await workerRequest<{ conversations: AppDataState['conversations'] }>(
+      workerUrl,
+      '/api/conversations',
+      { method: 'GET' },
+      5000
+    );
+    if (Array.isArray(convRes.conversations)) {
+      setState((prev) => ({
+        ...prev,
+        conversations: mergeLocalOutgoing(prev.conversations, convRes.conversations),
+      }));
+    }
+  }
+
+  function patchMessage(convId: string, messageId: string, patch: Partial<ChatMessage>) {
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === convId
+          ? { ...c, messages: c.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)) }
+          : c
+      ),
+    }));
+  }
+
+  /** Kirim pesan lokal ke worker. clientMessageId membuat permintaan ulang tidak menggandakan pesan. */
+  async function postMessage(convId: string, message: ChatMessage) {
+    const viaWhatsApp =
+      !message.isInternal &&
+      state.conversations.find((c) => c.id === convId)?.channelType === 'whatsapp';
+    const failed: Partial<ChatMessage> = { status: 'failed', deliveryError: 'worker-unreachable' };
+    if (!workerOnline) {
+      if (viaWhatsApp) patchMessage(convId, message.id, failed);
+      return;
+    }
+    try {
+      await workerRequest(
+        workerUrl,
+        `/api/conversations/${convId}/messages`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text: message.text,
+            isInternal: message.isInternal,
+            type: message.type,
+            interactive: message.interactive,
+            templateName: message.templateName,
+            clientMessageId: message.clientMessageId,
+          }),
+        },
+        45000
+      );
+      await refreshConversations();
+    } catch {
+      // Bila worker sudah menerimanya, polling mengganti pesan lokal ini dengan status aslinya.
+      if (viaWhatsApp) patchMessage(convId, message.id, failed);
+    }
+  }
+
   async function handleSendMessage(
     convId: string,
     payload: {
@@ -268,15 +343,21 @@ export function UrusChatApp() {
     }
   ) {
     const now = new Date().toISOString();
-    const localMsg = {
-      id: makeClientId('msg'),
-      senderType: 'agent' as const,
+    const viaWhatsApp =
+      !payload.isInternal &&
+      state.conversations.find((c) => c.id === convId)?.channelType === 'whatsapp';
+    const id = makeClientId('msg');
+    const localMsg: ChatMessage = {
+      id,
+      clientMessageId: id,
+      localOnly: true,
+      senderType: 'agent',
       senderName: state.agents[0]?.name || 'Sidiq Rahman',
       type: payload.type || 'text',
       text: payload.text,
       interactive: payload.interactive,
       templateName: payload.templateName,
-      status: 'sent' as const,
+      status: viaWhatsApp ? 'pending' : 'sent',
       isInternal: payload.isInternal,
       createdAt: now,
     };
@@ -295,24 +376,33 @@ export function UrusChatApp() {
       ),
     }));
 
-    if (workerOnline) {
-      try {
-        await workerRequest(workerUrl, `/api/conversations/${convId}/messages`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }, 25000);
-        const convRes = await workerRequest<{ conversations: AppDataState['conversations'] }>(
-          workerUrl,
-          '/api/conversations',
-          { method: 'GET' },
-          5000
-        );
-        if (Array.isArray(convRes.conversations)) {
-          setState((prev) => ({ ...prev, conversations: convRes.conversations }));
-        }
-      } catch {
-        // already applied locally
-      }
+    await postMessage(convId, localMsg);
+  }
+
+  async function handleRetryMessage(convId: string, messageId: string) {
+    const message = state.conversations
+      .find((c) => c.id === convId)
+      ?.messages.find((m) => m.id === messageId);
+    if (!message) return;
+    patchMessage(convId, messageId, { status: 'pending', deliveredViaBaileys: undefined, deliveryError: undefined });
+    if (message.localOnly) {
+      await postMessage(convId, { ...message, status: 'pending' });
+      return;
+    }
+    try {
+      await workerRequest(
+        workerUrl,
+        `/api/conversations/${convId}/messages/${messageId}/retry`,
+        { method: 'POST', body: '{}' },
+        45000
+      );
+    } catch {
+      showToast('Kirim ulang belum berhasil. Periksa koneksi lalu coba lagi.');
+    }
+    try {
+      await refreshConversations();
+    } catch {
+      patchMessage(convId, messageId, { status: 'failed', deliveryError: 'worker-unreachable' });
     }
   }
 
@@ -1720,6 +1810,7 @@ export function UrusChatApp() {
               selectedConvId={selectedConvId}
               onSelectConversation={(id) => void handleSelectConversation(id)}
               onSendMessage={handleSendMessage}
+              onRetryMessage={handleRetryMessage}
               onUpdateConversation={handleUpdateConversation}
               onSimulateIncoming={handleSimulateIncoming}
               onAiSuggest={handleAiSuggest}

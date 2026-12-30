@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   CheckCheck,
@@ -9,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   CircleDot,
+  Clock,
   Download,
   FileText,
   Globe,
@@ -22,6 +24,7 @@ import {
   PanelRight,
   Paperclip,
   Plus,
+  RotateCw,
   Search,
   Send,
   Smile,
@@ -34,6 +37,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { deliveryState, type DeliveryState } from '@/lib/delivery';
 import { GeminiUsageStrip } from '@/components/GeminiUsageStrip';
 import type {
   AppDataState,
@@ -70,6 +74,7 @@ interface InboxModuleProps {
       templateName?: string;
     }
   ) => Promise<void>;
+  onRetryMessage: (convId: string, messageId: string) => Promise<void>;
   onUpdateConversation: (
     convId: string,
     patch: { assignedAgentId?: string | null; status?: ConversationStatus; labelIds?: string[] }
@@ -201,6 +206,23 @@ function ChannelTinyIcon({ type }: { type: ChannelType }) {
   );
 }
 
+function DeliveryMark({ state, className = '' }: { state: DeliveryState; className?: string }) {
+  if (state === 'none') return null;
+  const marks = {
+    pending: { Icon: Clock, color: 'text-[#6B7280]', label: 'Mengirim' },
+    failed: { Icon: AlertCircle, color: 'text-[#9A3412]', label: 'Gagal terkirim' },
+    sent: { Icon: Check, color: 'text-[#6B7280]', label: 'Terkirim' },
+    delivered: { Icon: CheckCheck, color: 'text-[#6B7280]', label: 'Diterima' },
+    read: { Icon: CheckCheck, color: 'text-[#16A34A]', label: 'Dibaca' },
+  } as const;
+  const { Icon, color, label } = marks[state];
+  return (
+    <span role="img" aria-label={label} title={label} data-delivery={state} className={`shrink-0 ${className}`}>
+      <Icon className={`inline h-3.5 w-3.5 ${color}`} />
+    </span>
+  );
+}
+
 export function InboxModule({
   state,
   workspaceName,
@@ -209,6 +231,7 @@ export function InboxModule({
   onConfirm,
   onSelectConversation,
   onSendMessage,
+  onRetryMessage,
   onUpdateConversation,
   onSimulateIncoming,
   onAiSuggest,
@@ -679,9 +702,7 @@ export function InboxModule({
                     {/* Preview row */}
                     <div className="mt-0.5 flex items-center justify-between gap-2">
                       <p className="truncate text-xs text-[#6B7280]">
-                        {lastPublicMsg?.senderType === 'agent' && (
-                          <CheckCheck className="mr-1 inline h-3.5 w-3.5 text-[#16A34A]" />
-                        )}
+                        {lastPublicMsg && <DeliveryMark state={deliveryState(lastPublicMsg)} className="mr-1 inline" />}
                         {lastPublicMsg?.text || 'Belum ada pesan'}
                       </p>
                       {conv.unreadCount > 0 && (
@@ -1194,11 +1215,32 @@ export function InboxModule({
 
                           {/* Footer timestamp + checkmarks */}
                           <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[#6B7280]">
-                            {isAgent && (
-                              <CheckCheck className="h-3.5 w-3.5 text-[#16A34A]" />
-                            )}
+                            <DeliveryMark state={deliveryState(msg)} />
                             <span>{formatWibHourMin(msg.createdAt)}</span>
                           </div>
+                          {deliveryState(msg) === 'failed' && (
+                            <div
+                              data-testid={`msg-failed-${msg.id}`}
+                              className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-t border-[#9A3412]/20 pt-1.5"
+                            >
+                              <span className="text-[11px] font-semibold text-[#9A3412]">
+                                {msg.deliveryError === 'unconfirmed'
+                                  ? 'Belum dikonfirmasi WhatsApp'
+                                  : 'Gagal terkirim'}
+                              </span>
+                              {selectedConv.channelType === 'whatsapp' && (
+                                <button
+                                  type="button"
+                                  data-testid={`msg-retry-${msg.id}`}
+                                  onClick={() => void onRetryMessage(selectedConv.id, msg.id)}
+                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#78350F] px-3 py-1.5 text-[11px] font-semibold text-white"
+                                >
+                                  <RotateCw className="h-3 w-3" />
+                                  Coba lagi
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -1439,7 +1481,7 @@ export function InboxModule({
                   placeholder={
                     isInternalMode
                       ? 'Tulis catatan internal khusus tim...'
-                      : `Kirim pesan. Tekan '/' untuk balas cepat`
+                      : `Kirim pesan (/ balas cepat)`
                   }
                   className="min-w-0 flex-1 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3.5 py-2.5 text-xs text-[#111827] placeholder-[#9CA3AF] focus:border-[#16A34A] focus:bg-white focus:outline-none"
                 />

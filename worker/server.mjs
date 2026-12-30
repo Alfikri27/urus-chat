@@ -58,7 +58,7 @@ function logCounts(event, fields) {
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Access-Control-Request-Private-Network');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Cache-Control, Access-Control-Request-Private-Network');
   // Halaman production HTTPS perlu izin ini agar browser boleh membaca worker di loopback.
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
 }
@@ -123,6 +123,40 @@ export function createAppServer(options = {}) {
 
   waManager.syncFromStoreSessions(store.getState().waSessions);
 
+  if (options.startJobs) {
+    const pendingTimer = setInterval(() => store.expirePendingMessages(), 30000);
+    if (typeof pendingTimer.unref === 'function') pendingTimer.unref();
+  }
+
+  async function deliverMessage(conv, msg) {
+    const contact = store.getState().contacts.find((c) => c.id === conv.contactId);
+    const sessions = waManager.listSessions(store.getState().waSessions);
+    const preferredId = conv.waSessionId || '';
+    const connected = preferredId
+      ? sessions.find((s) => s.id === preferredId && s.status === 'connected')
+      : sessions.find((s) => s.status === 'connected');
+    // Kirim ulang memakai ID yang sama supaya WhatsApp tidak menampilkan pesan ganda.
+    const previousId = msg.waMessageId || '';
+    store.beginDelivery(conv.id, msg.id, { waMessageId: previousId, waSessionId: connected?.id });
+    let delivery = {
+      deliveredViaBaileys: false,
+      reason: preferredId ? 'conversation-session-not-connected' : 'session-not-connected',
+    };
+    if (connected && (contact?.phone || conv.remoteJid)) {
+      try {
+        const messageId = previousId || (await waManager.createMessageId?.(connected.id)) || '';
+        if (messageId) store.beginDelivery(conv.id, msg.id, { waMessageId: messageId });
+        delivery = await waManager.sendTextMessage(connected.id, contact?.phone || '', msg.text, {
+          remoteJid: conv.remoteJid || '',
+          ...(messageId ? { messageId } : {}),
+        });
+      } catch (err) {
+        delivery = { deliveredViaBaileys: false, reason: err?.message || 'send-failed' };
+      }
+    }
+    return store.markMessageDelivery(conv.id, msg.id, delivery);
+  }
+
   function waSessionHandlers() {
     return {
       onStatusChange: (sid, st) => {
@@ -165,6 +199,10 @@ export function createAppServer(options = {}) {
         const stats = store.ingestMessagingHistory(sessionId, { chats: [], contacts, messages: [], extractText: extractIncomingText });
         logCounts('contacts', { contacts: stats.contacts, skipped: stats.skipped });
       },
+      onMessageStatus: (update) => {
+        store.applyMessageStatus(update);
+      },
+      getOutgoingText: (waMessageId) => store.findOutgoingByWaId(waMessageId)?.message.text || '',
       onPhoneShare: async (share) => {
         store.applyPhoneNumberShare(share);
       },
@@ -259,38 +297,40 @@ export function createAppServer(options = {}) {
         }
       }
 
+      const retryMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/messages\/([^/]+)\/retry$/);
+      if (retryMatch && method === 'POST') {
+        const id = decodeURIComponent(retryMatch[1]);
+        const messageId = decodeURIComponent(retryMatch[2]);
+        const conv = store.getState().conversations.find((c) => c.id === id);
+        const msg = conv?.messages?.find((m) => m.id === messageId);
+        if (!msg) return sendJson(res, 404, { error: 'Pesan tidak ditemukan' });
+        if (msg.senderType !== 'agent' || msg.isInternal || conv.channelType !== 'whatsapp') {
+          return sendJson(res, 400, { error: 'Pesan ini tidak bisa dikirim ulang' });
+        }
+        // Hanya pesan gagal. Pemeriksaan dan penandaan "pending" terjadi sinkron, jadi klik ganda ditolak.
+        if (msg.status !== 'failed') {
+          return sendJson(res, 409, { error: 'Pesan sedang dikirim atau sudah terkirim' });
+        }
+        const marked = await deliverMessage(conv, msg);
+        return sendJson(res, 200, marked);
+      }
+
       const convMsgMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/);
       if (convMsgMatch && method === 'POST') {
         const id = decodeURIComponent(convMsgMatch[1]);
         const body = await readJsonBody(req);
-        const result = store.addMessage(id, body);
+        const existing = store.findMessageByClientId(id, body.clientMessageId);
+        if (existing) return sendJson(res, 200, existing);
+        // Status pengiriman hanya boleh ditetapkan worker, bukan klien.
+        const { status, deliveredViaBaileys, waMessageId, ...input } = body;
+        const target = store.getState().conversations.find((c) => c.id === id);
+        const viaWhatsApp =
+          target?.channelType === 'whatsapp' && !body.isInternal && Boolean(String(body.text || '').trim());
+        const result = store.addMessage(id, viaWhatsApp ? { ...input, status: 'pending' } : input);
         if (!result) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan' });
 
-        const isInternal = Boolean(body.isInternal);
-        const conv = result.conversation;
-        if (!isInternal && conv.channelType === 'whatsapp' && String(body.text || result.message.text || '').trim()) {
-          const contact = store.getState().contacts.find((c) => c.id === conv.contactId);
-          const sessions = waManager.listSessions(store.getState().waSessions);
-          const preferredId = conv.waSessionId || '';
-          const connected =
-            sessions.find((s) => s.id === preferredId && s.status === 'connected') ||
-            sessions.find((s) => s.status === 'connected');
-          let delivery = { deliveredViaBaileys: false, reason: 'session-not-connected' };
-          if (preferredId && !sessions.find((s) => s.id === preferredId && s.status === 'connected')) {
-            delivery = { deliveredViaBaileys: false, reason: 'conversation-session-not-connected' };
-          } else if (connected && (contact?.phone || conv.remoteJid)) {
-            try {
-              delivery = await waManager.sendTextMessage(
-                connected.id,
-                contact?.phone || '',
-                String(body.text || result.message.text || '').trim(),
-                { remoteJid: conv.remoteJid || '' }
-              );
-            } catch (err) {
-              delivery = { deliveredViaBaileys: false, reason: err?.message || 'send-failed' };
-            }
-          }
-          const marked = store.markMessageDelivery(id, result.message.id, delivery);
+        if (viaWhatsApp) {
+          const marked = await deliverMessage(result.conversation, result.message);
           return sendJson(res, 201, marked || result);
         }
 

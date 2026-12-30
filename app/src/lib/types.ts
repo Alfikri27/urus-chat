@@ -133,7 +133,11 @@ export interface ChatMessage {
   media?: MediaAttachment;
   interactive?: InteractivePayload;
   templateName?: string;
-  status: 'sent' | 'delivered' | 'read';
+  status: 'pending' | 'failed' | 'sent' | 'delivered' | 'read';
+  /** ID dari klien agar pengiriman ulang permintaan tidak membuat pesan ganda. */
+  clientMessageId?: string;
+  /** Hanya di browser: pesan belum diterima worker. */
+  localOnly?: boolean;
   isInternal: boolean;
   createdAt: string;
   waMessageId?: string;
