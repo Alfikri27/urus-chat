@@ -1,3 +1,20 @@
+## [30 Des 2026 11:57 WIB] AC-138 Urus Chat: login pemilik dan API publik ditutup — LIVE
+
+### Status
+- LIVE di https://uruschat.online. Commit origin/main ae5f297 (Claude Code CLI Sonnet). Deploy 11.55 WIB; hanya PM2 urus-chat-worker dan urus-chat-web di-restart. WhatsApp SSCDigital.id tersambung kembali tanpa scan QR (event=open status=connected 11.55 WIB).
+- Sebelumnya tanpa login: halaman utama menampilkan aplikasi penuh, dan /uc-worker/api/bootstrap, /api/contacts, /api/conversations, /api/contacts/export.csv, /api/wa/sessions, /api/channels, /api/reports, /api/gemini/usage membalas 200 (baca dan tulis), termasuk lewat http://103.103.20.184/uc-worker/*. Caddy meneruskan /uc-worker langsung ke worker, jadi worker sendiri yang sekarang memeriksa akses.
+- Sekarang: login email + password pemilik (email standar fixdrivetel@gmail.com), cookie sesi httpOnly + Secure + SameSite=Lax, batas 5 kali gagal per IP per 15 menit, tombol Keluar dengan konfirmasi. Semua halaman tanpa sesi diarahkan ke /login; API web 401. Semua /uc-worker/api/* wajib cookie sesi atau header secret internal (401 tanpa itu). Worker hanya listen 127.0.0.1, CORS tidak lagi *, /health hanya status. /api/mcp tetap Bearer (401 tanpa token); GET /api/mcp kini juga 401 tanpa token. Tidak ada rute webhook.
+- Env baru (nama saja): URUS_CHAT_OWNER_EMAIL, URUS_CHAT_OWNER_PASSWORD, URUS_CHAT_SESSION_SECRET, URUS_CHAT_INTERNAL_SECRET. Web: /opt/urus-chat-web/.env.production.local; worker: /opt/urus-chat-worker/secrets/auth.env; keduanya chmod 600 dan nilainya sama. next.config.ts produksi tidak diubah.
+
+### Verifikasi
+- Tanpa login: / 307 ke /login; /login 200; contacts, bootstrap, conversations, export.csv, wa/sessions, channels, reports, gemini/usage, labels, campaigns, pipelines, templates 401; POST contacts dan disconnect 401; cookie palsu / secret salah 401; IP :80 /uc-worker 401; snapshot MCP 403; /api/mcp GET dan POST tanpa token 401.
+- Login browser 390px dan 1280px berhasil; bootstrap 200, 13 percakapan, 13 kontak, WA connected/online; semua respons worker 200; percakapan terbuka dan kolom kirim tersedia. Tidak ada pesan WhatsApp dikirim.
+- MCP dengan token: POST tools/call 200 (13 kontak), GET 200.
+- Tes worker 86/86, app 38/38, typecheck lulus, build produksi lulus.
+- Catatan: build pertama gagal karena path arsip salah dan sempat menghapus isi .next sehingga aset statis 500 sekitar 1 menit; .next dipulihkan dari backup dan build diulang sukses.
+- Backup: /home/ubuntu/backups-ac201/ac138-20261230-115255/ (worker, web, salinan sessions).
+- Sisa risiko: bundle JS publik masih memuat nama workspace dan nomor HP bawaan yang tertulis di kode (sudah ada sebelumnya); sesi berlaku 7 hari; rate limit di memori; project Vercel urus-chat lama masih ada tetapi hanya akan menerima 401.
+
 # Progres Pembangunan — Urus Chat (v2 Paritas 100% SocialChat)
 
 Tanggal: 25 Desember 2026 (13:35 WIB)
