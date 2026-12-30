@@ -69,3 +69,26 @@
 - Status pesan kini pending/sent/delivered/read/gagal berdasarkan ack dan receipt WhatsApp, ada tombol Coba lagi (ID pesan sama, tidak dobel). Pesan lama deliveredViaBaileys=false tampil gagal, tidak dikirim ulang otomatis.
 - Status akun mengikuti soket sebenarnya; label Online/Offline dihapus. Log error kirim aman ditambahkan.
 - Tes worker 72/72, app 23/23, typecheck, build, Playwright 390/1280 lulus. Cara deploy ada di ac135/result-send.md (npm ci di worker wajib).
+
+## [30 Des 2026 11:33 WIB] AC-135 Urus Chat: perbaikan kirim pesan, nomor kontak, tombol Back Android, dan scroll otomatis — LIVE
+
+### Status
+- LIVE di https://uruschat.online. Commit origin/main: c540175 (kirim pesan, deploy 10.59 WIB), 6fabe31 (nomor kontak dan Back Android), 413858e (scroll otomatis); dua fitur UI dan scroll di-deploy 11.30 WIB. Coding lewat Claude Code CLI Sonnet.
+- Penyebab kirim gagal: Baileys 6.7.24 ditolak WhatsApp dengan bad-request. WhatsApp SSCDigital.id sendiri sudah tersambung sejak scan QR 10.39 WIB. Ditingkatkan ke Baileys 7.3.1; sesi tetap tersambung tanpa scan ulang.
+- Status pesan mengikuti konfirmasi WhatsApp: menunggu, terkirim, diterima, dibaca, atau Gagal terkirim + Coba lagi. Kartu akun hanya Terhubung bila socket terbuka.
+- Pesan Halo milik bro ke dirinya sendiri dikirim ulang dan terkonfirmasi delivered oleh WhatsApp. Tidak ada pesan tes yang dikirim ke pelanggan.
+- Nomor kontak E.164 tampil di header chat, panel kontak, dan tab Kontak, dengan tombol salin dan Buka di WhatsApp. Bila WhatsApp hanya memberi LID: "Nomor disembunyikan WhatsApp". MCP privat mengembalikan nomor penuh (tanpa token/token salah 401).
+- Data akhir: 13 kontak = 12 bernomor, 0 tersembunyi, 1 tidak tersedia (akun resmi WhatsApp 0@s.whatsapp.net). Awalnya 14 kontak; satu kontak duplikat akun sendiri SSCDigital.id tergabung saat nomornya ditemukan. 13 percakapan dan 612 pesan tetap ada.
+- Back Android menutup modal/panel/sidebar/percakapan satu per satu. Chat terbuka di pesan terbaru.
+- Tes worker 78/78, app 29/29, typecheck, build lulus. Playwright 390px dan 1280px lulus; verifikasi live tanpa overflow.
+
+### Deploy dan rollback
+- Hanya PM2 urus-chat-worker dan urus-chat-web di-restart. Backup sesi + data sebelum restart: /home/ubuntu/backups-ac201/ac135-send-20261230-105801/ dan /home/ubuntu/backups-ac201/ac135-ui-20261230-112934/.
+- Build web pertama gagal dan web dikembalikan ke versi sebelumnya, karena tes web membaca salinan lama /opt/worker/mcp-snapshot.mjs. /opt/worker diperbarui (mcp-snapshot.mjs, wa-history.mjs, mcp-mask.mjs); backup di /home/ubuntu/backups-ac201/ac135-ui-opt-worker-*. Deploy berikutnya harus selalu sinkronkan /opt/worker bila file tersebut berubah.
+- Jangan timpa next.config.ts produksi. Pemulihan data dari backup akan menghilangkan pesan yang masuk setelah backup.
+
+### Log perubahan
+- 30 Des 2026 10.59 WIB: perbaikan pengiriman pesan LIVE.
+- 30 Des 2026 11.30 WIB: nomor kontak, Back Android, dan scroll otomatis LIVE.
+- Belum diperbaiki / berikutnya: API worker publik https://uruschat.online/uc-worker/api/contacts dan /uc-worker/api/bootstrap dapat dibaca tanpa login (sudah ada sebelum AC-135). Perlu login email + password pemilik dan perlindungan semua rute worker, termasuk akses langsung lewat Caddy :80. Belum diuji di HP Android fisik.
+
