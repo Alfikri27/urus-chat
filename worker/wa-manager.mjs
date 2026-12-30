@@ -1340,7 +1340,9 @@ export function createWaManager(options = {}) {
             emitStatus(id);
             return;
           }
-          if (wasQr && (timedOut || hasRecordedLastDisconnect(id))) {
+          // 515 saat QR tampil berarti scan berhasil: harus disambung ulang, bukan dianggap QR ditutup.
+          const restartRequired = statusCode === (DisconnectReason?.restartRequired ?? 515);
+          if (wasQr && !restartRequired && (timedOut || hasRecordedLastDisconnect(id))) {
             finishQrPairingClose(id, {
               statusCode,
               timedOut,

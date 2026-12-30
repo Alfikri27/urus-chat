@@ -214,6 +214,42 @@ test('loggedOut 401 tidak reconnect dan meminta scan QR ulang', async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+test('scan QR setelah logout 401: penutupan 515 menyambung ulang sampai connected', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-401-515-'));
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+  const view = () => manager.listSessions([{ id: 'wa-cs-utama' }])[0];
+  const close = (sock, statusCode) =>
+    sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode } } },
+    });
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => view().status === 'connected');
+  close(mock.sockets[0], 401);
+  await waitFor(() => view().status === 'disconnected');
+
+  await manager.startSession({ id: 'wa-cs-utama', name: 'WhatsApp CS' });
+  mock.sockets[1].ev.emit('connection.update', { qr: 'qr-payload-baru' });
+  await waitFor(() => view().status === 'qr');
+  // Baileys selalu menutup socket dengan 515 sesudah QR berhasil dipindai.
+  close(mock.sockets[1], 515);
+
+  await waitFor(() => mock.sockets.length === 3);
+  mock.sockets[2].ev.emit('connection.update', { connection: 'open' });
+  await waitFor(() => view().status === 'connected');
+  assert.equal(view().needsRescan, false);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
 test('startSession idempoten saat sesi sedang qr/connected', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'urus-wa-idem-'));
   const mock = createMockBaileys();
