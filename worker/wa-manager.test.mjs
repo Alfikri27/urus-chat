@@ -778,3 +778,113 @@ test('putus manual tidak disambung ulang oleh watchdog atau restore', async () =
   assert.equal(mock2.sockets.length, 0);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+const SESSION = { id: 'wa-cs-utama', name: 'WhatsApp CS' };
+const close = (sock, statusCode) =>
+  sock.ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode } } },
+  });
+
+function staleSetup(label, sidecar) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `urus-wa-${label}-`));
+  const authDir = path.join(tmpDir, SESSION.id);
+  const credsFile = path.join(authDir, 'creds.json');
+  fs.mkdirSync(authDir, { recursive: true });
+  fs.writeFileSync(credsFile, '{"me":{"id":"628000:10@s.whatsapp.net"},"registered":false}', 'utf8');
+  if (sidecar) {
+    fs.writeFileSync(path.join(tmpDir, `${SESSION.id}.urus-state.json`), JSON.stringify(sidecar), 'utf8');
+  }
+  const mock = createMockBaileys();
+  const manager = createWaManager({
+    sessionsDir: tmpDir,
+    loadBaileys: async () => mock.module,
+    timing: FAST_TIMING,
+    random: () => 0,
+  });
+  managers.push(manager);
+  const view = () => manager.listSessions([SESSION])[0];
+  const archives = () => fs.readdirSync(tmpDir).filter((name) => name.includes('.archived-')).length;
+  return { tmpDir, credsFile, mock, manager, view, archives };
+}
+
+for (const [label, sidecar] of [
+  ['needsrescan', { needsRescan: true }],
+  ['awaitingqr', { awaitingQr: true }],
+  ['pairing', { pairingIncomplete: true }],
+]) {
+  test(`Sambungkan mengarsipkan kredensial basi (${label})`, async () => {
+    const t = staleSetup(label, sidecar);
+    await t.manager.startSession(SESSION);
+    assert.equal(fs.existsSync(t.credsFile), false);
+    assert.equal(t.archives(), 1);
+    t.mock.sockets[0].ev.emit('connection.update', { qr: 'qr-baru' });
+    await waitFor(() => t.view().qrDataUrl);
+    fs.rmSync(t.tmpDir, { recursive: true, force: true });
+  });
+}
+
+test('kasus 03:27: 401, QR, penutupan tanpa open, Sambungkan lagi menghasilkan QR baru', async () => {
+  const t = staleSetup('0327', { needsRescan: true });
+  await t.manager.startSession(SESSION);
+  t.mock.sockets[0].ev.emit('connection.update', { qr: 'qr-pertama' });
+  await waitFor(() => t.view().status === 'qr');
+  fs.writeFileSync(t.credsFile, '{"me":{"id":"628000:10@s.whatsapp.net"}}', 'utf8');
+  // Keadaan produksi: folder berisi creds setengah jadi, sidecar needsRescan + awaitingQr.
+  await t.manager.disconnectSession(SESSION.id);
+  fs.writeFileSync(
+    path.join(t.tmpDir, `${SESSION.id}.urus-state.json`),
+    JSON.stringify({ needsRescan: true, awaitingQr: true }),
+    'utf8'
+  );
+  await t.manager.startSession(SESSION);
+  assert.equal(fs.existsSync(t.credsFile), false);
+  t.mock.sockets[1].ev.emit('connection.update', { qr: 'qr-kedua' });
+  await waitFor(() => t.view().status === 'qr' && t.view().qrDataUrl);
+  fs.rmSync(t.tmpDir, { recursive: true, force: true });
+});
+
+test('401 tanpa QR membuat QR baru otomatis, hanya sekali', async () => {
+  const t = staleSetup('auto401');
+  await t.manager.startSession(SESSION);
+  close(t.mock.sockets[0], 401);
+  await waitFor(() => t.mock.sockets.length === 2);
+  assert.equal(fs.existsSync(t.credsFile), false);
+  assert.equal(t.archives(), 1);
+  close(t.mock.sockets[1], 401);
+  await waitFor(() => t.view().status === 'disconnected');
+  await sleep(100);
+  assert.equal(t.mock.sockets.length, 2);
+  assert.equal(t.view().needsRescan, true);
+  fs.rmSync(t.tmpDir, { recursive: true, force: true });
+});
+
+test('sambung ulang setelah 515 ditolak 401 menghasilkan QR baru', async () => {
+  const t = staleSetup('515-401', { needsRescan: true });
+  await t.manager.startSession(SESSION);
+  t.mock.sockets[0].ev.emit('connection.update', { qr: 'qr-pertama' });
+  await waitFor(() => t.view().status === 'qr');
+  fs.writeFileSync(t.credsFile, '{"me":{"id":"628000:10@s.whatsapp.net"}}', 'utf8');
+  close(t.mock.sockets[0], 515);
+  await waitFor(() => t.mock.sockets.length === 2);
+  close(t.mock.sockets[1], 401);
+  await waitFor(() => t.mock.sockets.length === 3);
+  assert.equal(fs.existsSync(t.credsFile), false);
+  t.mock.sockets[2].ev.emit('connection.update', { qr: 'qr-kedua' });
+  await waitFor(() => t.view().status === 'qr' && t.view().qrDataUrl);
+  fs.rmSync(t.tmpDir, { recursive: true, force: true });
+});
+
+test('restore setelah restart tidak mengarsipkan sesi yang masih valid', async () => {
+  const t = staleSetup('restore', {
+    needsRescan: false,
+    awaitingQr: false,
+    pairingIncomplete: true,
+    lastDisconnect: { statusCode: 401, at: '2026-12-30T02:15:52.000Z' },
+  });
+  await t.manager.restoreSessions([SESSION]);
+  assert.equal(t.mock.sockets.length, 1);
+  assert.equal(fs.existsSync(t.credsFile), true);
+  assert.equal(t.archives(), 0);
+  fs.rmSync(t.tmpDir, { recursive: true, force: true });
+});

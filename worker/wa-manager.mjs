@@ -265,6 +265,8 @@ export function createWaManager(options = {}) {
   let watchdogTimer = null;
   let baileysModule = null;
   let shuttingDown = false;
+  // Naik setiap folder sesi diarsipkan, agar socket lama tidak menulis ulang kredensial basi.
+  const authGenerations = new Map();
 
   function randBetween(min, max) {
     if (max <= min) return min;
@@ -286,6 +288,7 @@ export function createWaManager(options = {}) {
         opening: false,
         awaitingQr: false,
         hydrated: false,
+        freshQrBudget: 0,
       });
     }
     const meta = sessionMeta.get(id);
@@ -366,11 +369,49 @@ export function createWaManager(options = {}) {
     const archived = `${authPath}.archived-${Date.now()}`;
     try {
       fs.renameSync(authPath, archived);
+      authGenerations.set(id, (authGenerations.get(id) || 0) + 1);
       logConnection(id, 'archive', { kept: 1 });
       return archived;
     } catch {
       return null;
     }
+  }
+
+  // Jangan memakai creds.registered: pada pairing QR nilainya tetap false walau sesi valid.
+  function needsFreshQr(id) {
+    const meta = ensureMeta(id);
+    const sidecar = readSidecar(id);
+    return Boolean(
+      meta.needsRescan ||
+        meta.awaitingQr ||
+        sidecar.needsRescan ||
+        sidecar.awaitingQr ||
+        sidecar.pairingIncomplete
+    );
+  }
+
+  function discardInvalidAuth(id) {
+    const meta = ensureMeta(id);
+    const entry = runtimeState.get(id);
+    if (credsExist(id)) archiveSessionFolder(id);
+    meta.needsRescan = false;
+    meta.badSessionAttempts = 0;
+    if (entry) {
+      entry.connectedSince = null;
+    }
+    writeSidecar(id, { pairingIncomplete: false, badSessionAttempts: 0, connectedSince: null });
+  }
+
+  function scheduleFreshQr(id) {
+    clearReconnectTimer(id);
+    const timer = setTimeout(() => {
+      reconnectTimers.delete(id);
+      const current = ensureMeta(id);
+      if (shuttingDown || current.stoppedManually) return;
+      void openSocket(current.sessionRef, current.handlers, { reconnect: true });
+    }, timing.restartDelayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    reconnectTimers.set(id, timer);
   }
 
   function persistAccountSnapshot(id, entry) {
@@ -1243,12 +1284,13 @@ export function createWaManager(options = {}) {
 
       const previous = sockets.get(id);
       if (previous) {
+        // Lepas dulu agar event close dari socket lama diabaikan.
+        sockets.delete(id);
         try {
           previous.end?.(undefined);
         } catch {
           // ignore
         }
-        sockets.delete(id);
       }
 
       const sock = makeWASocket({
@@ -1265,8 +1307,12 @@ export function createWaManager(options = {}) {
 
       sockets.set(id, sock);
       startWatchdog();
+      const authGeneration = authGenerations.get(id) || 0;
+      let sawQr = false;
+      let opened = false;
       sock.ev.on('creds.update', () => {
         touch(id);
+        if ((authGenerations.get(id) || 0) !== authGeneration) return;
         void saveCreds();
       });
 
@@ -1276,8 +1322,12 @@ export function createWaManager(options = {}) {
         touch(id);
         const { connection, lastDisconnect, qr } = update;
         if (qr) {
+          sawQr = true;
+          writeSidecar(id, { pairingIncomplete: true });
           try {
-            entry.qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 1 });
+            const qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 1 });
+            if (sockets.get(id) !== sock) return;
+            entry.qrDataUrl = qrDataUrl;
             entry.status = 'qr';
             entry.online = false;
             emitStatus(id);
@@ -1288,6 +1338,8 @@ export function createWaManager(options = {}) {
           }
         }
         if (connection === 'open') {
+          opened = true;
+          meta.freshQrBudget = 0;
           meta.reconnectAttempt = 0;
           meta.badSessionAttempts = 0;
           meta.needsRescan = false;
@@ -1302,6 +1354,7 @@ export function createWaManager(options = {}) {
             needsRescan: false,
             badSessionAttempts: 0,
             awaitingQr: false,
+            pairingIncomplete: false,
           });
           logConnection(id, 'open', { status: 'connected' });
           await fillAccountInfo(id, sock);
@@ -1349,6 +1402,21 @@ export function createWaManager(options = {}) {
               event: timedOut ? 'qr-expired' : 'qr-close',
             });
             emitStatus(id);
+            return;
+          }
+          // Ditolak 401 sebelum ada QR: kredensial basi. Arsipkan dan buat QR baru, sekali saja.
+          if (loggedOut && !opened && !sawQr && meta.freshQrBudget > 0) {
+            meta.freshQrBudget -= 1;
+            entry.status = 'connecting';
+            recordDisconnect(id, {
+              statusCode,
+              reason: describeDisconnectReason(401, { needsRescan: true }),
+              needsRescan: true,
+              event: 'stale-creds',
+            });
+            discardInvalidAuth(id);
+            emitStatus(id);
+            scheduleFreshQr(id);
             return;
           }
           if (loggedOut) {
@@ -1443,7 +1511,7 @@ export function createWaManager(options = {}) {
     }
   }
 
-  async function startSession(session, handlers = {}) {
+  async function startSession(session, handlers = {}, { restore = false } = {}) {
     const id = sanitizeSessionId(session.id);
     const entry = ensureRuntimeEntry({ ...session, id });
     const meta = ensureMeta(id);
@@ -1464,12 +1532,12 @@ export function createWaManager(options = {}) {
 
     const run = (async () => {
       persistAccountSnapshot(id, entry);
-      if (meta.needsRescan) {
-        archiveSessionFolder(id);
-        meta.needsRescan = false;
+      // Restore setelah restart harus tetap login tanpa QR; Sambungkan boleh membuang sesi basi.
+      if (restore ? meta.needsRescan : needsFreshQr(id)) {
+        discardInvalidAuth(id);
         entry.needsRescan = false;
-        entry.connectedSince = null;
       }
+      meta.freshQrBudget = restore ? 0 : 1;
       meta.stoppedManually = false;
       meta.awaitingQr = false;
       writeSidecar(id, { stoppedManually: false, awaitingQr: false });
@@ -1510,7 +1578,7 @@ export function createWaManager(options = {}) {
       }
       if (!credsExist(id)) continue;
       logConnection(id, 'restore', { creds: 1 });
-      restored.push(await startSession(session, handlers));
+      restored.push(await startSession(session, handlers, { restore: true }));
     }
     return restored;
   }
